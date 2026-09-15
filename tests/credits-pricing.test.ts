@@ -48,3 +48,13 @@ describe('convertKesToCredits with 0.4 rate', () => {
     expect(DEFAULT_PRICE_PER_CREDIT_KES).toBe(0.3)
   })
 })
+
+describe('failed SMS credits are never refunded', () => {
+  it('keeps the send charge even when the SMS fails', async () => {
+    const { shouldRefundFailedSmsCredits } = await import(
+      '@/lib/services/credits/sms-credit-policy'
+    )
+    expect(shouldRefundFailedSmsCredits()).toBe(false)
+  })
+})
+

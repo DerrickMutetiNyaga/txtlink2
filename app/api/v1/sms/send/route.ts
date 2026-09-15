@@ -406,14 +406,14 @@ export async function POST(request: NextRequest) {
     try {
       // Deduct credits FIRST
       const updatedUser = await User.findOneAndUpdate(
-        { _id: userObjectId },
+        { _id: userObjectId, creditsBalance: { $gte: requiredCredits } },
         { $inc: { creditsBalance: -requiredCredits } },
         { new: true, session }
       )
-      
+
       if (!updatedUser) {
         await session.abortTransaction()
-        return NextResponse.json({ error: 'User not found' }, { status: 404 })
+        return NextResponse.json({ error: 'Insufficient SMS credits' }, { status: 402 })
       }
 
       const newBalance = updatedUser.creditsBalance || 0
@@ -476,11 +476,15 @@ export async function POST(request: NextRequest) {
               error: routed.error || undefined,
             })
             if (!routed.ok) {
-              await User.findByIdAndUpdate(userObjectId, {
-                $inc: { creditsBalance: requiredCredits },
+              await SmsMessage.findByIdAndUpdate(smsMessage._id, {
+                status: 'failed',
+                errorCode: 'PHONE_GATEWAY_QUEUE_FAILED',
+                errorMessage: routed.error || 'Could not queue SMS to phone gateway',
+                failedAt: new Date(),
+                finalizedAt: new Date(),
+                nextCheckAt: null,
+                refunded: false,
               })
-              await SmsMessage.findByIdAndUpdate(smsMessage._id, { refunded: true })
-              queueLowBalanceAlertSync(userObjectId)
             }
             return
           }
@@ -505,12 +509,6 @@ export async function POST(request: NextRequest) {
           if (!hpResult.success) {
             const errorMsg = hpResult.error || hpResult.message || 'HostPinnacle API returned failure'
             
-            // Refund credits on failure
-            await User.findByIdAndUpdate(userObjectId, {
-              $inc: { creditsBalance: requiredCredits },
-            })
-            queueLowBalanceAlertSync(userObjectId)
-            
             await SmsMessage.findByIdAndUpdate(smsMessage._id, {
               status: 'failed',
               errorCode: 'HP_API_ERROR',
@@ -518,7 +516,7 @@ export async function POST(request: NextRequest) {
               failedAt: new Date(),
               finalizedAt: new Date(),
               nextCheckAt: null,
-              refunded: true,
+              refunded: false,
             })
           } else {
             const hpIds = extractHostPinnacleSendIds(hpResult.data)
@@ -542,11 +540,6 @@ export async function POST(request: NextRequest) {
         } catch (error) {
           const errorMessage = error instanceof Error ? error.message : String(error)
           
-          // Refund credits on error
-          await User.findByIdAndUpdate(userObjectId, {
-            $inc: { creditsBalance: requiredCredits },
-          })
-          queueLowBalanceAlertSync(userObjectId)
           await SmsMessage.findByIdAndUpdate(smsMessage._id, {
             status: 'failed',
             errorCode: 'ASYNC_ERROR',
@@ -554,7 +547,7 @@ export async function POST(request: NextRequest) {
             failedAt: new Date(),
             finalizedAt: new Date(),
             nextCheckAt: null,
-            refunded: true,
+            refunded: false,
           })
         }
       })

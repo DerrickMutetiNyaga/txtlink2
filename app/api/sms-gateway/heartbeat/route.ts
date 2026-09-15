@@ -5,18 +5,18 @@ import {
   gatewayAuthErrorResponse,
   getClientIp,
 } from '@/lib/services/sms-gateway/auth'
-import { recordGatewayConnectionDiagnostic } from '@/lib/services/sms-gateway/diagnostics'
-import { buildServerTimingHeader, elapsedMs, nowMs } from '@/lib/services/sms-gateway/timing'
+import { buildServerTimingHeader, elapsedMs, jsonWithGatewayTiming, nowMs } from '@/lib/services/sms-gateway/timing'
+import { logGatewayTiming } from '@/lib/services/sms-gateway/metrics'
+import { logGatewayConnectionDiagnostic } from '@/lib/services/sms-gateway/diagnostics'
 
 const ROUTE = 'POST /api/sms-gateway/heartbeat'
 
 /**
- * Lightweight heartbeat: updateOne only — no aggregations, no queue scans.
- * Updates lastHeartbeatAt, lastSeenAt, and gateway status fields.
+ * Lightweight heartbeat: a single updateOne. No aggregations, no queue scans,
+ * no analytics. Does not block pending-job claims (separate route).
  */
 export async function POST(request: NextRequest) {
   const startedAt = nowMs()
-  let deviceId: unknown = null
   let gatewayDeviceIdHeader: string | null = request.headers.get('x-gateway-device-id')
 
   try {
@@ -25,18 +25,11 @@ export async function POST(request: NextRequest) {
 
     if (!auth.ok) {
       const totalMs = elapsedMs(startedAt)
-      await recordGatewayConnectionDiagnostic({
-        deviceId: null,
-        route: ROUTE,
-        httpStatus: auth.status,
-        durationMs: totalMs,
-        kind: 'heartbeat',
-        gatewayDeviceIdHeader,
-      }).catch(() => undefined)
+      logGatewayTiming({ metric: 'heartbeatMs', ms: totalMs, httpStatus: auth.status })
       return gatewayAuthErrorResponse(auth)
     }
 
-    deviceId = auth.device._id
+    const deviceId = auth.device._id
     gatewayDeviceIdHeader =
       auth.identity.deviceId || request.headers.get('x-gateway-device-id')
 
@@ -52,6 +45,9 @@ export async function POST(request: NextRequest) {
       lastHeartbeatAt: now,
       lastSeenAt: now,
       lastSyncAt: now,
+      lastHttpAt: now,
+      lastHttpRoute: ROUTE,
+      lastHttpStatus: 200,
       lastIp: getClientIp(request),
       lastUserAgent: userAgent,
     }
@@ -72,7 +68,8 @@ export async function POST(request: NextRequest) {
     const dbMs = elapsedMs(dbStart)
     const totalMs = elapsedMs(startedAt)
 
-    await recordGatewayConnectionDiagnostic({
+    logGatewayTiming({ metric: 'heartbeatMs', ms: totalMs, httpStatus: 200 })
+    logGatewayConnectionDiagnostic({
       deviceId,
       route: ROUTE,
       httpStatus: 200,
@@ -82,26 +79,24 @@ export async function POST(request: NextRequest) {
       gatewayDeviceIdHeader,
     })
 
-    const response = NextResponse.json({
-      success: true,
-      message: 'Heartbeat received',
-      timing: { dbMs, totalMs },
-    })
+    const response = jsonWithGatewayTiming(
+      {
+        success: true,
+        message: 'Heartbeat received',
+        timing: { dbMs, totalMs, heartbeatMs: totalMs },
+      },
+      200,
+      { db: dbMs, total: totalMs }
+    )
     response.headers.set('Server-Timing', buildServerTimingHeader({ db: dbMs, total: totalMs }))
-    response.headers.set('X-Gateway-Db-Ms', String(dbMs))
-    response.headers.set('X-Gateway-Total-Ms', String(totalMs))
     return response
-  } catch (error: any) {
-    console.error('SMS gateway heartbeat error:', error)
+  } catch (error: unknown) {
+    console.error(
+      'SMS gateway heartbeat error:',
+      error instanceof Error ? error.message : error
+    )
     const totalMs = elapsedMs(startedAt)
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
-      httpStatus: 500,
-      durationMs: totalMs,
-      kind: 'heartbeat',
-      gatewayDeviceIdHeader,
-    }).catch(() => undefined)
+    logGatewayTiming({ metric: 'heartbeatMs', ms: totalMs, httpStatus: 500 })
     return NextResponse.json(
       { success: false, message: 'Internal server error' },
       { status: 500 }

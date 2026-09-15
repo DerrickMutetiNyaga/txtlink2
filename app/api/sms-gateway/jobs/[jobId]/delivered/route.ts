@@ -1,15 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 import connectDB from '@/lib/db/connect'
-import { SmsFallbackJob, SmsMessage, SmsGatewayDevice } from '@/lib/db/models'
+import { SmsFallbackJob, SmsMessage } from '@/lib/db/models'
 import {
   validateGatewayDevice,
   gatewayAuthErrorResponse,
 } from '@/lib/services/sms-gateway/auth'
 import { logAuditAction } from '@/lib/utils/audit'
-import { logGatewayJobAction } from '@/lib/services/sms-gateway/job-logger'
 import { parseGatewayJobId } from '@/lib/services/sms-gateway/job-lifecycle'
 import { recordGatewayConnectionDiagnostic } from '@/lib/services/sms-gateway/diagnostics'
-import { elapsedMs, nowMs } from '@/lib/services/sms-gateway/timing'
+import { elapsedMs, jsonWithGatewayTiming, nowMs } from '@/lib/services/sms-gateway/timing'
 import {
   buildDeliveredJobUpdate,
   isValidSmsMessageId,
@@ -19,14 +18,20 @@ import {
   phoneStatusErrorReason,
   precheckPhoneDeliveredStatus,
 } from '@/lib/services/sms-gateway/phone-status-routes'
+import { fireAndForget } from '@/lib/services/sms-gateway/side-effects'
+import { logGatewayTiming } from '@/lib/services/sms-gateway/metrics'
+import { buildStatusEventIdentity } from '@/lib/services/sms-gateway/status-event'
 
 type RouteContext = { params: Promise<{ jobId: string }> }
 
 const ROUTE = 'POST /api/sms-gateway/jobs/[jobId]/delivered'
 
+const JOB_LOOKUP_PROJECTION =
+  'status canonicalStatus attemptId claimToken claimedByDeviceId lockedBy assignedDeviceId serverRevision failureCode isTest originalSmsId sentAt phoneSentAt localMessageId'
+
 /**
  * Genuine SMS delivery callback → DELIVERED_VIA_PHONE.
- * Distinct from /sent (modem submission success).
+ * Distinct from /sent. Delivery may arrive seconds or minutes later.
  */
 export async function POST(request: NextRequest, context: RouteContext) {
   const { jobId: rawJobId } = await context.params
@@ -38,6 +43,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
   try {
     const body = await request.json().catch(() => ({}))
     const parsed = parseGatewayStatusBody(body, 'delivered')
+    buildStatusEventIdentity({
+      jobId: rawJobId,
+      attemptId: parsed.attemptId,
+      eventType: 'delivered',
+      partIndex: body.partIndex,
+    })
 
     const auth = await validateGatewayDevice(request, {
       route: ROUTE,
@@ -58,18 +69,14 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ success: false, message: 'Invalid job ID' }, { status: 400 })
     }
 
-    logPhoneStatusEvent('PHONE_DELIVERED_STATUS_RECEIVED', {
-      job: maskGatewayJobId(rawJobId),
-      hasAttemptId: Boolean(parsed.attemptId),
-      legacyMode: parsed.legacyMode,
-    })
-
     await connectDB()
 
     const existing = await SmsFallbackJob.findOne({
       _id: jobId,
       userId: auth.device.userId,
-    }).lean()
+    })
+      .select(JOB_LOOKUP_PROJECTION)
+      .lean()
 
     const statusBefore = existing?.status ?? null
     const precheck = precheckPhoneDeliveredStatus(existing, parsed, lockedBy)
@@ -93,26 +100,31 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     if (precheck.duplicate) {
-      await recordGatewayConnectionDiagnostic({
-        deviceId,
-        route: ROUTE,
-        httpStatus: 200,
-        durationMs: elapsedMs(startedAt),
-        kind: 'status',
-        gatewayDeviceIdHeader,
-      })
-      logPhoneStatusEvent('PHONE_DELIVERED_STATUS_ACK', {
-        job: maskGatewayJobId(rawJobId),
-        duplicate: true,
-      })
-      return NextResponse.json({
-        success: true,
-        message: 'SMS already marked delivered via phone gateway',
-        jobStatus: 'delivered',
-        canonicalStatus: 'DELIVERED_VIA_PHONE',
-        duplicate: true,
-        serverRevision: precheck.serverRevision,
-      })
+      const totalMs = elapsedMs(startedAt)
+      logGatewayTiming({ metric: 'deliveredAckMs', ms: totalMs, job: rawJobId, httpStatus: 200 })
+      fireAndForget(
+        recordGatewayConnectionDiagnostic({
+          deviceId,
+          route: ROUTE,
+          httpStatus: 200,
+          durationMs: totalMs,
+          kind: 'status',
+          gatewayDeviceIdHeader,
+        })
+      )
+      return jsonWithGatewayTiming(
+        {
+          success: true,
+          message: 'SMS already marked delivered via phone gateway',
+          jobStatus: 'delivered',
+          canonicalStatus: 'DELIVERED_VIA_PHONE',
+          duplicate: true,
+          serverRevision: precheck.serverRevision,
+          deliveredAckMs: totalMs,
+        },
+        200,
+        { total: totalMs }
+      )
     }
 
     const job = await SmsFallbackJob.findOneAndUpdate(
@@ -122,7 +134,21 @@ export async function POST(request: NextRequest, context: RouteContext) {
         status: { $in: precheck.eligibleStatuses },
       },
       buildDeliveredJobUpdate(existing!, parsed, auth.device, precheck.lateCallback),
-      { new: true }
+      {
+        new: true,
+        projection: {
+          status: 1,
+          canonicalStatus: 1,
+          serverRevision: 1,
+          isTest: 1,
+          originalSmsId: 1,
+          deviceName: 1,
+          simLabel: 1,
+          localMessageId: 1,
+          phoneSentAt: 1,
+          sentAt: 1,
+        },
+      }
     )
 
     if (!job) {
@@ -130,18 +156,20 @@ export async function POST(request: NextRequest, context: RouteContext) {
         .select('status serverRevision')
         .lean()
       if (again?.status === 'delivered') {
-        logPhoneStatusEvent('PHONE_DELIVERED_STATUS_ACK', {
-          job: maskGatewayJobId(rawJobId),
-          duplicate: true,
-        })
-        return NextResponse.json({
-          success: true,
-          message: 'SMS marked delivered via phone gateway',
-          jobStatus: 'delivered',
-          canonicalStatus: 'DELIVERED_VIA_PHONE',
-          duplicate: true,
-          serverRevision: again.serverRevision ?? null,
-        })
+        const totalMs = elapsedMs(startedAt)
+        return jsonWithGatewayTiming(
+          {
+            success: true,
+            message: 'SMS marked delivered via phone gateway',
+            jobStatus: 'delivered',
+            canonicalStatus: 'DELIVERED_VIA_PHONE',
+            duplicate: true,
+            serverRevision: again.serverRevision ?? null,
+            deliveredAckMs: totalMs,
+          },
+          200,
+          { total: totalMs }
+        )
       }
       logPhoneStatusEvent('PHONE_STATUS_ROUTE_ERROR', {
         route: 'delivered',
@@ -156,112 +184,101 @@ export async function POST(request: NextRequest, context: RouteContext) {
     }
 
     if (!job.isTest && isValidSmsMessageId(job.originalSmsId)) {
-      try {
-        await SmsMessage.findByIdAndUpdate(job.originalSmsId, {
-          status: 'delivered',
-          deliveryStatus: 'delivered',
-          deliveredAt: parsed.eventAt,
-          deliveryMethod: 'android_phone_gateway',
-          fallbackStatus: 'delivered_via_phone',
-          fallbackQueued: false,
-          fallbackSentAt: job.phoneSentAt || job.sentAt || parsed.eventAt,
-          fallbackDeliveredAt: parsed.eventAt,
-          fallbackProvider: 'android_phone_gateway',
-          fallbackJobId: rawJobId,
-          fallbackFailedAt: null,
-          fallbackFailureReason: null,
-          fallbackFailureCode: null,
-          requiresPhoneTopUp: false,
-          finalizedAt: parsed.eventAt,
-          nextCheckAt: null,
-          failedAt: null,
-          errorMessage: null,
-          errorCode: null,
-        })
-
-        await logAuditAction(
+      fireAndForget(
+        (async () => {
+          try {
+            await SmsMessage.findByIdAndUpdate(job.originalSmsId, {
+              status: 'delivered',
+              deliveryStatus: 'delivered',
+              deliveredAt: parsed.eventAt,
+              deliveryMethod: 'android_phone_gateway',
+              fallbackStatus: 'delivered_via_phone',
+              fallbackQueued: false,
+              fallbackSentAt: job.phoneSentAt || job.sentAt || parsed.eventAt,
+              fallbackDeliveredAt: parsed.eventAt,
+              fallbackProvider: 'android_phone_gateway',
+              fallbackJobId: rawJobId,
+              fallbackFailedAt: null,
+              fallbackFailureReason: null,
+              fallbackFailureCode: null,
+              requiresPhoneTopUp: false,
+              finalizedAt: parsed.eventAt,
+              nextCheckAt: null,
+              failedAt: null,
+              errorMessage: null,
+              errorCode: null,
+            })
+          } catch (smsError) {
+            logPhoneStatusEvent('PHONE_STATUS_SMS_PROJECTION_ERROR', {
+              route: 'delivered',
+              job: maskGatewayJobId(rawJobId),
+              reason: phoneStatusErrorReason(smsError),
+            })
+          }
+        })(),
+        'sms-gateway-sms-projection'
+      )
+      fireAndForget(
+        logAuditAction(
           String(auth.device.userId),
           'PHONE_GATEWAY_SMS_DELIVERED',
           'SmsMessage',
           job.originalSmsId,
-          {
-            jobId: rawJobId,
-            deviceName: job.deviceName,
-            simLabel: job.simLabel,
-            localMessageId: job.localMessageId,
-          }
-        )
-      } catch (smsError) {
-        // SmsFallbackJob is authoritative — projection failure must not become HTTP 500
-        logPhoneStatusEvent('PHONE_STATUS_SMS_PROJECTION_ERROR', {
-          route: 'delivered',
-          job: maskGatewayJobId(rawJobId),
-          reason: phoneStatusErrorReason(smsError),
-        })
-      }
+          { jobId: maskGatewayJobId(rawJobId) }
+        ),
+        'sms-gateway-audit'
+      )
     }
 
-    await SmsGatewayDevice.updateOne(
-      { _id: deviceId },
-      {
-        $set: {
-          requiresTopUp: false,
-          topUpAlertDismissed: false,
-          isGatewayRunning: true,
-        },
-        $unset: { pausedAt: 1, pauseReason: 1 },
-      }
-    )
-
-    logGatewayJobAction({
-      route: ROUTE,
-      jobId: rawJobId,
-      deviceName: job.deviceName,
-      statusBefore: statusBefore || 'sent',
-      statusAfter: 'delivered',
-      responseCode: 200,
-      extra: { lateCallback: precheck.lateCallback },
-    })
-
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
-      httpStatus: 200,
-      durationMs: elapsedMs(startedAt),
-      kind: 'status',
-      gatewayDeviceIdHeader,
-    })
-
+    const totalMs = elapsedMs(startedAt)
+    logGatewayTiming({ metric: 'deliveredAckMs', ms: totalMs, job: rawJobId, httpStatus: 200 })
     logPhoneStatusEvent('PHONE_DELIVERED_STATUS_ACK', {
       job: maskGatewayJobId(rawJobId),
       duplicate: false,
       lateCallback: precheck.lateCallback,
     })
+    fireAndForget(
+      recordGatewayConnectionDiagnostic({
+        deviceId,
+        route: ROUTE,
+        httpStatus: 200,
+        durationMs: totalMs,
+        kind: 'status',
+        gatewayDeviceIdHeader,
+      })
+    )
 
-    return NextResponse.json({
-      success: true,
-      message: 'SMS marked delivered via phone gateway',
-      jobStatus: 'delivered',
-      canonicalStatus: 'DELIVERED_VIA_PHONE',
-      serverRevision: job.serverRevision ?? null,
-      lateCallback: precheck.lateCallback,
-    })
+    return jsonWithGatewayTiming(
+      {
+        success: true,
+        message: 'SMS marked delivered via phone gateway',
+        jobStatus: 'delivered',
+        canonicalStatus: 'DELIVERED_VIA_PHONE',
+        serverRevision: job.serverRevision ?? null,
+        lateCallback: precheck.lateCallback,
+        deliveredAckMs: totalMs,
+      },
+      200,
+      { total: totalMs }
+    )
   } catch (error: unknown) {
     const reason = phoneStatusErrorReason(error)
-    console.error('SMS gateway job delivered error:', error)
+    console.error('SMS gateway job delivered error:', reason)
     logPhoneStatusEvent('PHONE_STATUS_ROUTE_ERROR', {
       route: 'delivered',
       job: maskGatewayJobId(rawJobId),
       reason,
     })
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
-      httpStatus: 500,
-      durationMs: elapsedMs(startedAt),
-      kind: 'status',
-      gatewayDeviceIdHeader,
-    }).catch(() => undefined)
+    fireAndForget(
+      recordGatewayConnectionDiagnostic({
+        deviceId,
+        route: ROUTE,
+        httpStatus: 500,
+        durationMs: elapsedMs(startedAt),
+        kind: 'status',
+        gatewayDeviceIdHeader,
+      })
+    )
     return NextResponse.json(
       { success: false, code: 'INTERNAL_ERROR', message: 'Internal server error' },
       { status: 500 }

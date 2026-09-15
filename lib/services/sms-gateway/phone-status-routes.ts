@@ -118,6 +118,64 @@ export function parseStatusTimestamp(...candidates: unknown[]): Date {
   return new Date()
 }
 
+export function deviceOwnershipFilter(lockedBy: string): Record<string, unknown> {
+  return {
+    $or: [
+      { claimedByDeviceId: lockedBy },
+      { lockedBy },
+      { assignedDeviceId: lockedBy },
+    ],
+  }
+}
+
+export function buildAtomicSentUpdateFilter(
+  jobId: unknown,
+  userId: unknown,
+  attemptId: string,
+  lockedBy: string
+): Record<string, unknown> {
+  return {
+    _id: jobId,
+    userId,
+    attemptId,
+    $and: [
+      deviceOwnershipFilter(lockedBy),
+      {
+        $or: [
+          { status: { $in: ['sending', 'claimed', 'pending', 'submission_unknown', 'sent'] } },
+          { status: 'failed', failureCode: 'SENDING_TIMEOUT' },
+        ],
+      },
+    ],
+  }
+}
+
+export function buildAtomicDeliveredUpdateFilter(
+  jobId: unknown,
+  userId: unknown,
+  attemptId: string,
+  lockedBy: string
+): Record<string, unknown> {
+  return {
+    _id: jobId,
+    userId,
+    attemptId,
+    $and: [
+      deviceOwnershipFilter(lockedBy),
+      {
+        $or: [
+          {
+            status: {
+              $in: ['sending', 'claimed', 'pending', 'sent', 'submission_unknown', 'delivered'],
+            },
+          },
+          { status: 'failed', failureCode: 'SENDING_TIMEOUT' },
+        ],
+      },
+    ],
+  }
+}
+
 export function parseGatewayStatusBody(
   body: Record<string, unknown>,
   kind: PhoneStatusRouteKind

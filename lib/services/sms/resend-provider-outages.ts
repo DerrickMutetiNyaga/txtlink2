@@ -142,12 +142,10 @@ async function resendOne(sms: ISmsMessage & { _id: unknown }): Promise<'resent' 
     return 'skipped_creds'
   }
 
-  const wasRefunded = Boolean(sms.refunded)
   const credit = await reDeductIfRefunded(sms)
   if (!credit.ok) {
     return 'failed'
   }
-  const chargedThisAttempt = wasRefunded
 
   console.log('[provider-outage-resend] sending', {
     smsId: String(sms._id),
@@ -169,15 +167,9 @@ async function resendOne(sms: ISmsMessage & { _id: unknown }): Promise<'resent' 
 
   if (!hpResult.success) {
     const errorMsg = hpResult.error || hpResult.message || 'HostPinnacle resend failed'
-    const credits = requiredCredits(sms)
-
-    // Refund only if this attempt held credits (re-deducted, or original never refunded)
-    if (chargedThisAttempt || !wasRefunded) {
-      await User.findByIdAndUpdate(sms.userId, { $inc: { creditsBalance: credits } })
-      queueLowBalanceAlertSync(sms.userId)
-    }
-
     const stillTransient = isTransientProviderFailure(hpResult)
+
+    // Credits stay deducted even if this resend fails
     await SmsMessage.findByIdAndUpdate(sms._id, {
       status: 'failed',
       errorCode: 'HP_API_ERROR',
@@ -185,7 +177,7 @@ async function resendOne(sms: ISmsMessage & { _id: unknown }): Promise<'resent' 
       failedAt: new Date(),
       finalizedAt: new Date(),
       nextCheckAt: null,
-      refunded: true,
+      refunded: false,
     })
 
     if (stillTransient) {

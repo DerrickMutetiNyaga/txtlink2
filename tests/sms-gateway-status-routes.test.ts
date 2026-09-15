@@ -551,7 +551,9 @@ describe('route handlers (mocked DB)', () => {
     )
     expect(res.status).toBe(200)
     expect(store.get(String(jobIdA)).status).toBe('sent')
-    expect(smsUpdateCalls).toBeGreaterThan(0)
+    await vi.waitFor(() => {
+      expect(smsUpdateCalls).toBeGreaterThan(0)
+    })
   })
 
   it('legacy SENDING_TIMEOUT failed rows can still recover once', async () => {

@@ -9,6 +9,8 @@ import {
   PENDING_JOB_MAX_LIMIT,
   PENDING_QUERY_INDEX_HINTS,
   pendingClaimAttemptBudget,
+  ATOMIC_CLAIM_INDEX_HINT,
+  SERVER_FETCH_BATCH_SIZE,
 } from '@/lib/services/sms-gateway/pending-query'
 import {
   getClaimLeaseSeconds,
@@ -32,11 +34,13 @@ import { NextRequest } from 'next/server'
 
 describe('batch limit standardized to 50', () => {
   it('pending limit is consistently <= 50', () => {
+    expect(SERVER_FETCH_BATCH_SIZE).toBe(50)
     expect(PENDING_JOB_MAX_LIMIT).toBe(50)
     expect(clampPendingJobLimit('50')).toBe(50)
     expect(clampPendingJobLimit('100')).toBe(50)
     expect(clampPendingJobLimit('999')).toBe(50)
     expect(pendingClaimAttemptBudget(50)).toBeLessThanOrEqual(100)
+    expect(ATOMIC_CLAIM_INDEX_HINT).toEqual({ userId: 1, status: 1, createdAt: 1 })
   })
 })
 
@@ -565,6 +569,7 @@ describe('indexes', () => {
     expect(indexes).toEqual(
       expect.arrayContaining([
         { userId: 1, assignedDeviceId: 1, status: 1, createdAt: 1 },
+        { userId: 1, claimedByDeviceId: 1, status: 1 },
         { claimToken: 1 },
         { attemptId: 1 },
       ])

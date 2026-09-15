@@ -9,8 +9,9 @@
  */
 
 import mongoose from 'mongoose'
-import { SmsMessage, User, SMS_PENDING_STATUSES, type ISmsMessage, type SmsStatus } from '@/lib/db/models'
-import { queueLowBalanceAlertSync } from '@/lib/services/sms/low-balance-alert'
+import { SmsMessage, SMS_PENDING_STATUSES, type ISmsMessage, type SmsStatus } from '@/lib/db/models'
+import { shouldRefundFailedSmsCredits } from '@/lib/services/credits/sms-credit-policy'
+
 export interface ClaimedMessage {
   _id: mongoose.Types.ObjectId
   userId: mongoose.Types.ObjectId
@@ -256,26 +257,15 @@ export class StatusRepository {
   }
 
   /**
-   * Refund credits for a failed message, guarded by the `refunded` flag so a
-   * message can never be refunded twice (findOneAndUpdate is atomic).
-   * Returns true if the refund was applied by this call.
+   * Failed SMS never return credits. Kept as a no-op so older callers cannot
+   * accidentally give money back.
    */
-  async refundIfNeeded(params: {
+  async refundIfNeeded(_params: {
     messageId: mongoose.Types.ObjectId | string
     userId: mongoose.Types.ObjectId
     credits: number
   }): Promise<boolean> {
-    const marked = await SmsMessage.findOneAndUpdate(
-      { _id: params.messageId, refunded: { $ne: true } },
-      { $set: { refunded: true, profitKes: 0 } },
-      { new: false }
-    ).lean()
-
-    if (!marked) return false
-
-    await User.updateOne({ _id: params.userId }, { $inc: { creditsBalance: params.credits } })
-    queueLowBalanceAlertSync(params.userId)
-    return true
+    return shouldRefundFailedSmsCredits()
   }
 
   /** Find a message by provider message ID (DLR webhook / manual lookup). */

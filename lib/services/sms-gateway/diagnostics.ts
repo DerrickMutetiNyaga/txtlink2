@@ -84,6 +84,7 @@ export async function recordGatewayConnectionDiagnostic(
 
   if (input.kind === 'pending') {
     $set.lastPendingRequestAt = now
+    $set.lastSyncAt = now
     if (input.httpStatus >= 200 && input.httpStatus < 300) {
       $set.lastPendingSuccessAt = now
       if (typeof input.jobsReturned === 'number') {

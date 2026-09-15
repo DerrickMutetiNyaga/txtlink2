@@ -35,9 +35,9 @@ describe('pending job limit + query shape', () => {
     expect(clampPendingJobLimit('50')).toBe(50)
     expect(clampPendingJobLimit('100')).toBe(50)
     expect(clampPendingJobLimit('999')).toBe(PENDING_JOB_MAX_LIMIT)
-    expect(clampPendingJobLimit(null)).toBe(40)
-    expect(clampPendingJobLimit('0')).toBe(40)
-    expect(clampPendingJobLimit('abc')).toBe(40)
+    expect(clampPendingJobLimit(null)).toBe(50)
+    expect(clampPendingJobLimit('0')).toBe(50)
+    expect(clampPendingJobLimit('abc')).toBe(50)
   })
 
   it('allows batches of 50 and over-fetches modestly', () => {

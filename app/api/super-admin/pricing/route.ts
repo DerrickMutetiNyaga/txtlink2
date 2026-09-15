@@ -108,7 +108,7 @@ export async function POST(request: NextRequest) {
       ...(minimumChargePerMessage !== undefined && { minimumChargePerMessage }),
       ...(tiers && { tiers }),
       chargeFailed: chargeFailed || false,
-      refundOnFail: refundOnFail !== undefined ? refundOnFail : true,
+      refundOnFail: false,
       updatedBy: new mongoose.Types.ObjectId(owner.userId),
     }
 

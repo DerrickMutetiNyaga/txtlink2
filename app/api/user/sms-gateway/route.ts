@@ -3,6 +3,11 @@ import connectDB from '@/lib/db/connect'
 import { SmsGatewayDevice, SmsFallbackJob } from '@/lib/db/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import { computeGatewayConnectionStatus } from '@/lib/services/sms-gateway/status'
+import {
+  analyzeGatewayThroughput,
+  normalizeGatewayRateLimits,
+} from '@/lib/services/sms-gateway/rate-limits'
+import { GATEWAY_SETUP_DEFAULTS } from '@/lib/services/sms-gateway/connection-code'
 import mongoose from 'mongoose'
 
 function formatDevice(
@@ -28,6 +33,15 @@ function formatDevice(
   const isActive = Boolean(device.isActive)
   const requiresTopUp = Boolean(device.requiresTopUp)
   const topUpAlertDismissed = Boolean(device.topUpAlertDismissed)
+  const rateLimits = normalizeGatewayRateLimits({
+    hourlyLimit: device.hourlyLimit ?? GATEWAY_SETUP_DEFAULTS.hourlyLimit,
+    dailyLimit: device.dailyLimit ?? GATEWAY_SETUP_DEFAULTS.dailyLimit,
+    smsDelaySeconds: device.smsDelaySeconds ?? GATEWAY_SETUP_DEFAULTS.smsDelaySeconds,
+    source: device.hourlyLimit != null || device.dailyLimit != null || device.smsDelaySeconds != null
+      ? 'device'
+      : 'default',
+  })
+  const throughput = analyzeGatewayThroughput(rateLimits)
 
   const { connectionStatus, isOnline, latestActivityAt, secondsSinceLastContact } =
     computeGatewayConnectionStatus({
@@ -85,6 +99,8 @@ function formatDevice(
     pauseReason: device.pauseReason || null,
     topUpAlertDismissed,
     updatedAt: device.updatedAt || null,
+    rateLimits: throughput.config,
+    throughput,
     diagnostics: {
       lastHeartbeatAt: device.lastHeartbeatAt || null,
       lastPendingRequestAt: device.lastPendingRequestAt || null,

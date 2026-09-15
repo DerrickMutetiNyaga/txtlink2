@@ -5,6 +5,10 @@ import {
   JOB_STATUS_BY_CANONICAL,
   type CanonicalPhoneStatus,
 } from '@/lib/services/sms-gateway/canonical-status'
+import {
+  ATOMIC_CLAIM_INDEX_HINT,
+  CLAIMED_JOB_PROJECTION,
+} from '@/lib/services/sms-gateway/pending-query'
 
 export function generateClaimToken(): string {
   return `clm_${crypto.randomBytes(24).toString('hex')}`
@@ -67,6 +71,8 @@ export async function atomicClaimNextPendingJob(
   const filter: Record<string, unknown> = {
     userId: params.userId,
     status: 'pending',
+    requiresTopUp: { $ne: true },
+    cancelledAt: null,
     $and: [
       {
         $or: [
@@ -125,12 +131,24 @@ export async function atomicClaimNextPendingJob(
     },
   }
 
-  const job = await SmsFallbackJob.findOneAndUpdate(filter, update, {
-    sort: { createdAt: 1 },
-    new: true,
-  })
-
-  return job
+  try {
+    return await SmsFallbackJob.findOneAndUpdate(filter, update, {
+      sort: { createdAt: 1 },
+      new: true,
+      projection: CLAIMED_JOB_PROJECTION,
+      hint: ATOMIC_CLAIM_INDEX_HINT,
+    })
+  } catch (error: unknown) {
+    const message = error instanceof Error ? error.message : ''
+    if (/hint/i.test(message) || (error as { code?: number }).code === 2) {
+      return SmsFallbackJob.findOneAndUpdate(filter, update, {
+        sort: { createdAt: 1 },
+        new: true,
+        projection: CLAIMED_JOB_PROJECTION,
+      })
+    }
+    throw error
+  }
 }
 
 /** Release a just-claimed job back to pending when body/eligibility checks fail. */

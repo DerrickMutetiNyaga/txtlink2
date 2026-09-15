@@ -102,7 +102,7 @@ async function applySellingPriceToGlobalRule(sellingPriceKes: number, updatedBy:
       pricePerSms: sellingPriceKes,
       pricePerPart: sellingPriceKes,
       chargeFailed: false,
-      refundOnFail: true,
+      refundOnFail: false,
       updatedBy: updatedById,
     })
     return

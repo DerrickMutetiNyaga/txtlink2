@@ -73,6 +73,7 @@ export async function GET(request: NextRequest) {
     settingsObj.mpesaConfirmationUrl = canonicalMpesaCallbackUrl(settingsObj.mpesaConfirmationUrl)
     settingsObj.mpesaValidationUrl = canonicalMpesaCallbackUrl(settingsObj.mpesaValidationUrl)
     settingsObj.mpesaCallbackUrl = canonicalMpesaCallbackUrl(settingsObj.mpesaCallbackUrl)
+    settingsObj.defaultRefundOnFailure = false
 
     return NextResponse.json({
       success: true,
@@ -121,7 +122,7 @@ export async function POST(request: NextRequest) {
       globalDefaultPricePerPart,
       globalProviderCostPerPart,
       defaultChargeOnFailure,
-      defaultRefundOnFailure,
+      defaultRefundOnFailure: _defaultRefundOnFailure,
       
       // Security & Compliance
       requireSenderIdApproval,
@@ -160,6 +161,10 @@ export async function POST(request: NextRequest) {
       hostpinnacleTimeout,
       hostpinnacleSmsSendTimeout,
       hostpinnacleStatusTimeout,
+      gatewayHourlyLimit,
+      gatewayDailyLimit,
+      gatewaySmsDelaySeconds,
+      gatewayPollIntervalSeconds,
     } = body
 
     // Get existing settings to track changes
@@ -200,7 +205,7 @@ export async function POST(request: NextRequest) {
     if (globalDefaultPricePerPart !== undefined) updateData.globalDefaultPricePerPart = globalDefaultPricePerPart
     if (globalProviderCostPerPart !== undefined) updateData.globalProviderCostPerPart = globalProviderCostPerPart
     if (defaultChargeOnFailure !== undefined) updateData.defaultChargeOnFailure = defaultChargeOnFailure
-    if (defaultRefundOnFailure !== undefined) updateData.defaultRefundOnFailure = defaultRefundOnFailure
+    updateData.defaultRefundOnFailure = false
     
     if (requireSenderIdApproval !== undefined) updateData.requireSenderIdApproval = requireSenderIdApproval
     if (logAllAdminActions !== undefined) updateData.logAllAdminActions = logAllAdminActions
@@ -265,6 +270,22 @@ export async function POST(request: NextRequest) {
     if (hostpinnacleTimeout !== undefined) updateData.hostpinnacleTimeout = hostpinnacleTimeout
     if (hostpinnacleSmsSendTimeout !== undefined) updateData.hostpinnacleSmsSendTimeout = hostpinnacleSmsSendTimeout
     if (hostpinnacleStatusTimeout !== undefined) updateData.hostpinnacleStatusTimeout = hostpinnacleStatusTimeout
+
+    if (gatewayHourlyLimit !== undefined) {
+      updateData.gatewayHourlyLimit = Math.max(0, parseInt(String(gatewayHourlyLimit), 10) || 0)
+    }
+    if (gatewayDailyLimit !== undefined) {
+      updateData.gatewayDailyLimit = Math.max(0, parseInt(String(gatewayDailyLimit), 10) || 0)
+    }
+    if (gatewaySmsDelaySeconds !== undefined) {
+      updateData.gatewaySmsDelaySeconds = Math.max(0, parseInt(String(gatewaySmsDelaySeconds), 10) || 0)
+    }
+    if (gatewayPollIntervalSeconds !== undefined) {
+      updateData.gatewayPollIntervalSeconds = Math.max(
+        1,
+        parseInt(String(gatewayPollIntervalSeconds), 10) || 10
+      )
+    }
 
     // Update or create settings
     if (settings) {

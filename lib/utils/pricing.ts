@@ -83,7 +83,7 @@ export async function getPricingRule(userId?: string): Promise<PricingRuleConfig
       ucs2PartN: 67,
       pricePerPart: 2.0,
       chargeFailed: false,
-      refundOnFail: true,
+      refundOnFail: false,
       samePriceForEncodings: true,
       roundPartialBlocks: true,
     }

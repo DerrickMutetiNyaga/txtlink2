@@ -1,7 +1,8 @@
 /** Pending-job poll helpers for Android HTTPS gateway. */
 
-export const PENDING_JOB_DEFAULT_LIMIT = 40
-export const PENDING_JOB_MAX_LIMIT = 50
+export const SERVER_FETCH_BATCH_SIZE = 50
+export const PENDING_JOB_DEFAULT_LIMIT = SERVER_FETCH_BATCH_SIZE
+export const PENDING_JOB_MAX_LIMIT = SERVER_FETCH_BATCH_SIZE
 
 /**
  * Clamp Android batch size.
@@ -43,9 +44,35 @@ export function buildPendingJobsQuery(userId: unknown, deviceId?: string) {
 
 export const PENDING_JOBS_SORT = { createdAt: 1 as const }
 
+/** Compound indexes that cover claim + reclaim filters. Do not duplicate prefixes. */
 export const PENDING_QUERY_INDEX_HINTS = [
   { userId: 1, status: 1, createdAt: 1 },
   { userId: 1, status: 1, claimExpiresAt: 1 },
   { userId: 1, status: 1, sendingAt: 1 },
   { userId: 1, assignedDeviceId: 1, status: 1, createdAt: 1 },
+  { userId: 1, claimedByDeviceId: 1, status: 1 },
 ] as const
+
+/** Winning index for the normal pending claim query (user + pending + oldest-first). */
+export const ATOMIC_CLAIM_INDEX_HINT = { userId: 1, status: 1, createdAt: 1 } as const
+
+export const CLAIMED_JOB_PROJECTION = {
+  _id: 1,
+  originalSmsId: 1,
+  recipientPhone: 1,
+  normalizedPhone: 1,
+  message: 1,
+  status: 1,
+  isTest: 1,
+  createdAt: 1,
+  attempts: 1,
+  claimToken: 1,
+  attemptId: 1,
+  claimExpiresAt: 1,
+  assignedDeviceId: 1,
+  claimedByDeviceId: 1,
+  assignedSubscriptionId: 1,
+  simLabel: 1,
+  canonicalStatus: 1,
+  serverRevision: 1,
+} as const

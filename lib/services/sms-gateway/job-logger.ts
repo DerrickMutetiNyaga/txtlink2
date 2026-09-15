@@ -1,3 +1,5 @@
+import { maskGatewayJobId } from '@/lib/services/sms-gateway/phone-status-routes'
+
 export function logGatewayJobAction(params: {
   route: string
   jobId?: string
@@ -11,7 +13,14 @@ export function logGatewayJobAction(params: {
   console.log(
     '[sms-gateway]',
     JSON.stringify({
-      ...params,
+      route: params.route,
+      job: params.jobId ? maskGatewayJobId(params.jobId) : undefined,
+      deviceName: params.deviceName,
+      statusBefore: params.statusBefore,
+      statusAfter: params.statusAfter,
+      responseCode: params.responseCode,
+      message: params.message,
+      extra: params.extra,
       at: new Date().toISOString(),
     })
   )

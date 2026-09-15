@@ -86,7 +86,7 @@ describe('SmsStatusSynchronizer.syncClaimedMessage', () => {
     expect(fakes.repository.refundIfNeeded).not.toHaveBeenCalled()
   })
 
-  it('finalizes a failed message and refunds credits once', async () => {
+  it('finalizes a failed message without refunding credits', async () => {
     fakes.client.getMessageStatus.mockResolvedValue({
       ok: true,
       result: {
@@ -101,9 +101,10 @@ describe('SmsStatusSynchronizer.syncClaimedMessage', () => {
     const outcome = await fakes.synchronizer.syncClaimedMessage(message)
 
     expect(outcome).toBe('finalized')
-    expect(fakes.repository.refundIfNeeded).toHaveBeenCalledWith(
-      expect.objectContaining({ credits: 3 })
+    expect(fakes.repository.markFinal).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed' })
     )
+    expect(fakes.repository.refundIfNeeded).not.toHaveBeenCalled()
   })
 
   it('does not refund when the failure cause is a blacklisted sender ID', async () => {

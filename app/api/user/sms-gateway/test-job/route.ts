@@ -40,6 +40,7 @@ export async function POST(request: NextRequest) {
       originalStatus: 'test',
       status: 'pending',
       phoneStatus: 'pending',
+      canonicalStatus: 'QUEUED_FOR_PHONE',
       retryAttempted: false,
       attempts: 0,
       isTest: true,

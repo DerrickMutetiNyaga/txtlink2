@@ -134,14 +134,14 @@ export async function POST(request: NextRequest) {
     try {
       // Deduct credits
       const updatedUser = await User.findOneAndUpdate(
-        { _id: userObjectId },
+        { _id: userObjectId, creditsBalance: { $gte: requiredCredits } },
         { $inc: { creditsBalance: -requiredCredits } },
         { new: true, session }
       )
 
       if (!updatedUser) {
         await session.abortTransaction()
-        return NextResponse.json({ error: 'User not found' }, { status: 404 })
+        return NextResponse.json({ error: 'Insufficient SMS credits' }, { status: 402 })
       }
 
       const newBalance = updatedUser.creditsBalance || 0
@@ -241,13 +241,15 @@ export async function POST(request: NextRequest) {
               if (routed.ok) queued++
               else {
                 failed++
-                // Refund this message's credits — could not be queued to phone
-                const msgCredits = smsMsg.segments || segments
-                await User.findByIdAndUpdate(userObjectId, {
-                  $inc: { creditsBalance: msgCredits },
+                await SmsMessage.findByIdAndUpdate(smsMsg._id, {
+                  status: 'failed',
+                  errorCode: 'PHONE_GATEWAY_QUEUE_FAILED',
+                  errorMessage: routed.error || 'Could not queue SMS to phone gateway',
+                  failedAt: new Date(),
+                  finalizedAt: new Date(),
+                  nextCheckAt: null,
+                  refunded: false,
                 })
-                await SmsMessage.findByIdAndUpdate(smsMsg._id, { refunded: true })
-                queueLowBalanceAlertSync(userObjectId)
               }
             }
             console.log(

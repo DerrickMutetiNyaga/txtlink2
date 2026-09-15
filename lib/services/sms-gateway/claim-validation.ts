@@ -1,5 +1,4 @@
-import { SmsFallbackJob, SmsMessage, type ISmsFallbackJob } from '@/lib/db/models'
-import { isSmsFullyDelivered } from '@/lib/services/sms-fallback/is-fully-delivered'
+import { SmsFallbackJob, type ISmsFallbackJob } from '@/lib/db/models'
 import { computeClaimExpiresAt } from '@/lib/services/sms-gateway/claim-lease'
 import {
   canTransitionCanonical,
@@ -20,11 +19,36 @@ export interface ClaimValidationInput {
 export interface ClaimValidationResult {
   valid: boolean
   reason?: string
-  job?: ISmsFallbackJob | null
+  job?: Pick<
+    ISmsFallbackJob,
+    | 'status'
+    | 'canonicalStatus'
+    | 'claimToken'
+    | 'attemptId'
+    | 'claimedByDeviceId'
+    | 'assignedDeviceId'
+    | 'lockedBy'
+    | 'deviceId'
+    | 'claimExpiresAt'
+    | 'serverRevision'
+  > | null
   canonicalStatus?: CanonicalPhoneStatus | null
   claimExpiresAt?: Date | null
   serverRevision?: number | null
 }
+
+const VALIDATE_CLAIM_PROJECTION = {
+  status: 1,
+  canonicalStatus: 1,
+  claimToken: 1,
+  attemptId: 1,
+  claimedByDeviceId: 1,
+  assignedDeviceId: 1,
+  lockedBy: 1,
+  deviceId: 1,
+  claimExpiresAt: 1,
+  serverRevision: 1,
+} as const
 
 export async function validateJobClaim(
   input: ClaimValidationInput
@@ -33,6 +57,8 @@ export async function validateJobClaim(
     _id: input.jobId,
     userId: input.userId,
   })
+    .select(VALIDATE_CLAIM_PROJECTION)
+    .lean()
 
   if (!job) {
     return { valid: false, reason: 'JOB_NOT_FOUND' }
@@ -66,6 +92,17 @@ export async function validateJobClaim(
     return {
       valid: false,
       reason: 'ALREADY_DELIVERED',
+      job,
+      canonicalStatus: canonical,
+      claimExpiresAt: job.claimExpiresAt || null,
+      serverRevision: job.serverRevision ?? null,
+    }
+  }
+
+  if (canonical === 'SUBMISSION_UNKNOWN' || job.status === 'submission_unknown') {
+    return {
+      valid: false,
+      reason: 'SUBMISSION_UNKNOWN',
       job,
       canonicalStatus: canonical,
       claimExpiresAt: job.claimExpiresAt || null,
@@ -123,34 +160,37 @@ export async function validateJobClaim(
     }
   }
 
-  if (!job.isTest && job.originalSmsId) {
-    const sms = await SmsMessage.findById(job.originalSmsId)
-      .select('status deliveryStatus deliveryMethod fallbackStatus deliveredAt')
-      .lean()
-    if (sms && isSmsFullyDelivered(sms as any)) {
-      return {
-        valid: false,
-        reason: 'PROVIDER_ALREADY_DELIVERED',
-        job,
-        canonicalStatus: canonical,
-        claimExpiresAt: job.claimExpiresAt || null,
-        serverRevision: job.serverRevision ?? null,
-      }
-    }
-  }
+  let claimExpiresAt = job.claimExpiresAt || null
+  let serverRevision = job.serverRevision ?? null
 
   if (input.renew && (canonical === 'CLAIMED_FOR_PHONE' || canonical === 'SUBMISSION_STARTED')) {
-    job.claimExpiresAt = computeClaimExpiresAt(new Date())
-    job.serverRevision = (job.serverRevision || 0) + 1
-    await job.save()
+    claimExpiresAt = computeClaimExpiresAt(new Date())
+    const renewed = await SmsFallbackJob.findOneAndUpdate(
+      {
+        _id: input.jobId,
+        userId: input.userId,
+        status: { $in: ['claimed', 'sending'] },
+        ...(input.claimToken ? { claimToken: input.claimToken } : {}),
+        ...(input.attemptId ? { attemptId: input.attemptId } : {}),
+      },
+      {
+        $set: { claimExpiresAt },
+        $inc: { serverRevision: 1 },
+      },
+      { new: true, projection: { claimExpiresAt: 1, serverRevision: 1 } }
+    )
+    if (renewed) {
+      claimExpiresAt = renewed.claimExpiresAt || claimExpiresAt
+      serverRevision = renewed.serverRevision ?? ((serverRevision || 0) + 1)
+    }
   }
 
   return {
     valid: true,
     job,
     canonicalStatus: canonical,
-    claimExpiresAt: job.claimExpiresAt || null,
-    serverRevision: job.serverRevision ?? null,
+    claimExpiresAt,
+    serverRevision,
   }
 }
 

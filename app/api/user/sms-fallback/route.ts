@@ -9,10 +9,59 @@ import {
 import {
   cleanupOldFallbackJobsForUser,
   FALLBACK_QUEUE_DEFAULT_PAGE_SIZE,
-  FALLBACK_QUEUE_PAGE_SIZE,
+  FALLBACK_QUEUE_PAGE_SIZE_OPTIONS,
   resolveUserFallbackRetentionDays,
 } from '@/lib/services/sms-fallback/job-cleanup'
+import { loadPhoneQueueSummary, safeErrorCategory } from '@/lib/services/sms-gateway/queue-summary'
+import { fireAndForget } from '@/lib/services/sms-gateway/side-effects'
 import mongoose from 'mongoose'
+
+const lastCleanupByUser = new Map<string, number>()
+const CLEANUP_MIN_INTERVAL_MS = 10 * 60 * 1000
+
+const QUEUE_JOB_PROJECTION = {
+  originalSmsId: 1,
+  recipientPhone: 1,
+  message: 1,
+  source: 1,
+  originalStatus: 1,
+  retryStatus: 1,
+  status: 1,
+  phoneStatus: 1,
+  canonicalStatus: 1,
+  attempts: 1,
+  maxAttempts: 1,
+  isTest: 1,
+  createdAt: 1,
+  updatedAt: 1,
+  sendingAt: 1,
+  submissionStartedAt: 1,
+  sentAt: 1,
+  deliveredAt: 1,
+  failedAt: 1,
+  deviceName: 1,
+  simLabel: 1,
+  failureReason: 1,
+  failureCode: 1,
+  resetReason: 1,
+  lockedBy: 1,
+  claimedByDeviceId: 1,
+} as const
+
+function scheduleThrottledCleanup(
+  userId: mongoose.Types.ObjectId,
+  retentionDays: number
+): void {
+  const key = String(userId)
+  const now = Date.now()
+  const last = lastCleanupByUser.get(key) || 0
+  if (now - last < CLEANUP_MIN_INTERVAL_MS) return
+  lastCleanupByUser.set(key, now)
+  fireAndForget(
+    cleanupOldFallbackJobsForUser(userId, retentionDays),
+    'sms-fallback-queue-cleanup'
+  )
+}
 
 export async function GET(request: NextRequest) {
   try {
@@ -27,13 +76,13 @@ export async function GET(request: NextRequest) {
       searchParams.get('limit') || String(FALLBACK_QUEUE_DEFAULT_PAGE_SIZE),
       10
     )
-    const limit = Math.min(
-      FALLBACK_QUEUE_PAGE_SIZE,
-      Math.max(1, Number.isFinite(requestedLimit) ? requestedLimit : FALLBACK_QUEUE_DEFAULT_PAGE_SIZE)
-    )
+    const allowed = FALLBACK_QUEUE_PAGE_SIZE_OPTIONS as readonly number[]
+    const limit = allowed.includes(requestedLimit)
+      ? requestedLimit
+      : FALLBACK_QUEUE_DEFAULT_PAGE_SIZE
 
     const retentionDays = await resolveUserFallbackRetentionDays(userId)
-    await cleanupOldFallbackJobsForUser(userId, retentionDays)
+    scheduleThrottledCleanup(userId, retentionDays)
 
     let statusFilter: Record<string, unknown> = {}
     if (filter === 'active') {
@@ -45,9 +94,15 @@ export async function GET(request: NextRequest) {
     const query = { userId, ...statusFilter }
     const skip = (page - 1) * limit
 
-    const [total, jobs] = await Promise.all([
+    const [total, jobs, summary] = await Promise.all([
       SmsFallbackJob.countDocuments(query),
-      SmsFallbackJob.find(query).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      SmsFallbackJob.find(query)
+        .select(QUEUE_JOB_PROJECTION)
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      loadPhoneQueueSummary(userId),
     ])
 
     const totalPages = Math.max(1, Math.ceil(total / limit))
@@ -57,6 +112,7 @@ export async function GET(request: NextRequest) {
       filter,
       retentionDays,
       maxRetentionDays: 3,
+      summary,
       pagination: {
         page,
         limit,
@@ -69,17 +125,23 @@ export async function GET(request: NextRequest) {
         id: String(job._id),
         originalSmsId: job.originalSmsId,
         recipientPhone: job.recipientPhone,
-        message: job.message,
+        message:
+          typeof job.message === 'string' && job.message.length > 120
+            ? `${job.message.slice(0, 117)}…`
+            : job.message,
         source: job.source || (job.isTest ? 'test' : 'dashboard'),
         originalStatus: job.originalStatus,
         retryStatus: job.retryStatus,
-        status: job.status === 'sent' ? 'delivered' : job.status,
+        status: job.status,
         phoneStatus: job.phoneStatus || job.status,
+        canonicalStatus: job.canonicalStatus || null,
         attempts: job.attempts,
         maxAttempts: job.maxAttempts ?? 3,
         isTest: Boolean(job.isTest),
         createdAt: job.createdAt,
+        updatedAt: job.updatedAt,
         sendingAt: job.sendingAt,
+        submissionStartedAt: job.submissionStartedAt,
         sentAt: job.sentAt,
         deliveredAt: job.deliveredAt,
         failedAt: job.failedAt,
@@ -89,6 +151,7 @@ export async function GET(request: NextRequest) {
         failureCode: job.failureCode,
         resetReason: job.resetReason,
         lockedBy: job.lockedBy,
+        errorCategory: safeErrorCategory(job.failureCode, job.failureReason),
       })),
     })
   } catch (error: any) {

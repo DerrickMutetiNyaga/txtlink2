@@ -85,18 +85,21 @@ function CheckboxField({
   label,
   checked,
   onChange,
+  disabled,
 }: {
   label: string
   checked: boolean
   onChange: (checked: boolean) => void
+  disabled?: boolean
 }) {
   return (
-    <label className="flex items-center gap-2.5 cursor-pointer">
+    <label className={`flex items-center gap-2.5 ${disabled ? 'cursor-not-allowed opacity-70' : 'cursor-pointer'}`}>
       <input
         type="checkbox"
         checked={checked}
+        disabled={disabled}
         onChange={(e) => onChange(e.target.checked)}
-        className="w-4 h-4 accent-emerald-600 border-slate-300 rounded focus:ring-2 focus:ring-emerald-500 focus:ring-offset-0 cursor-pointer transition-colors"
+        className="w-4 h-4 accent-emerald-600 border-slate-300 rounded focus:ring-2 focus:ring-emerald-500 focus:ring-offset-0 cursor-pointer transition-colors disabled:cursor-not-allowed"
       />
       <span className="text-sm text-slate-900">{label}</span>
     </label>
@@ -315,9 +318,10 @@ export function PricingRuleForm({
           onChange={(checked) => onChange({ ...rule, chargeFailed: checked })}
         />
         <CheckboxField
-          label="Refund on failure"
-          checked={rule.refundOnFail !== false}
-          onChange={(checked) => onChange({ ...rule, refundOnFail: checked })}
+          label="Refund on failure (disabled — failed SMS keep the charge)"
+          checked={false}
+          disabled
+          onChange={() => onChange({ ...rule, refundOnFail: false })}
         />
       </div>
 
@@ -416,7 +420,7 @@ export function getDefaultPricingRule(scope: 'global' | 'user', userId?: string)
     samePriceForEncodings: true,
     roundPartialBlocks: true,
     chargeFailed: false,
-    refundOnFail: true,
+    refundOnFail: false,
   }
 }
 

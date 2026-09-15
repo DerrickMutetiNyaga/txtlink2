@@ -555,7 +555,7 @@ const PricingRuleSchema = new Schema<IPricingRule>(
       pricePerPart: { type: Number },
     }],
     chargeFailed: { type: Boolean, default: false },
-    refundOnFail: { type: Boolean, default: true },
+    refundOnFail: { type: Boolean, default: false },
     updatedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
   },
   { timestamps: true }
@@ -736,9 +736,15 @@ export interface ISystemSettings {
   autoAssignSenderIdOnSignup?: boolean
   /** Sender ID document to assign on signup (shared across new users) */
   signupDefaultSenderId?: mongoose.Types.ObjectId
-  
+
   // Danger Zone Flags
   smsSendingEnabled: boolean
+
+  /** Phone gateway connection-code defaults (admin-configurable). Not applied silently to existing devices. */
+  gatewayHourlyLimit?: number
+  gatewayDailyLimit?: number
+  gatewaySmsDelaySeconds?: number
+  gatewayPollIntervalSeconds?: number
   
   // M-Pesa Configuration
   mpesaConsumerKey?: string
@@ -795,7 +801,7 @@ const SystemSettingsSchema = new Schema<ISystemSettings>(
     globalDefaultPricePerPart: { type: Number, default: 2.0 },
     globalProviderCostPerPart: { type: Number, default: 1.5 },
     defaultChargeOnFailure: { type: Boolean, default: false },
-    defaultRefundOnFailure: { type: Boolean, default: true },
+    defaultRefundOnFailure: { type: Boolean, default: false },
     
     requireSenderIdApproval: { type: Boolean, default: true },
     logAllAdminActions: { type: Boolean, default: true },
@@ -811,6 +817,10 @@ const SystemSettingsSchema = new Schema<ISystemSettings>(
     exchangeRateKesPerUsd: { type: Number, default: 130 },
     
     smsSendingEnabled: { type: Boolean, default: true },
+    gatewayHourlyLimit: { type: Number, default: 1200 },
+    gatewayDailyLimit: { type: Number, default: 2000 },
+    gatewaySmsDelaySeconds: { type: Number, default: 3 },
+    gatewayPollIntervalSeconds: { type: Number, default: 10 },
     
     // M-Pesa Configuration
     mpesaConsumerKey: { type: String },
@@ -1245,6 +1255,7 @@ export interface ISmsGatewayDevice {
   isGatewayRunning?: boolean
   hourlyLimit?: number
   dailyLimit?: number
+  smsDelaySeconds?: number
   requiresTopUp?: boolean
   topUpAlertDismissed?: boolean
   lastFailureAt?: Date
@@ -1286,6 +1297,7 @@ const SmsGatewayDeviceSchema = new Schema<ISmsGatewayDevice>(
     isGatewayRunning: { type: Boolean },
     hourlyLimit: { type: Number },
     dailyLimit: { type: Number },
+    smsDelaySeconds: { type: Number },
     requiresTopUp: { type: Boolean, default: false },
     topUpAlertDismissed: { type: Boolean, default: false },
     lastFailureAt: { type: Date },
@@ -1383,6 +1395,7 @@ export interface ISmsFallbackJob {
   failureCode?: string
   requiresTopUp?: boolean
   cancelReason?: string
+  cancelledAt?: Date
   resetReason?: string
   isTest?: boolean
   createdAt: Date
@@ -1474,23 +1487,21 @@ const SmsFallbackJobSchema = new Schema<ISmsFallbackJob>(
     failureCode: { type: String },
     requiresTopUp: { type: Boolean, default: false },
     cancelReason: { type: String },
+    cancelledAt: { type: Date },
     resetReason: { type: String },
     isTest: { type: Boolean, default: false },
   },
   { timestamps: true }
 )
 
-SmsFallbackJobSchema.index({ status: 1 })
 SmsFallbackJobSchema.index({ createdAt: -1 })
 SmsFallbackJobSchema.index({ retryStatus: 1 })
-SmsFallbackJobSchema.index({ userId: 1, status: 1 })
-// Pending poll: device assignment + pending status + oldest-first drain
+// Pending claim: user + pending + oldest-first (covers userId+status prefix queries)
 SmsFallbackJobSchema.index({ userId: 1, status: 1, createdAt: 1 })
-// Atomic claim expiry reclaim
 SmsFallbackJobSchema.index({ userId: 1, status: 1, claimExpiresAt: 1 })
 SmsFallbackJobSchema.index({ userId: 1, status: 1, sendingAt: 1 })
-// Device-specific assignment / claim ownership
 SmsFallbackJobSchema.index({ userId: 1, assignedDeviceId: 1, status: 1, createdAt: 1 })
+SmsFallbackJobSchema.index({ userId: 1, claimedByDeviceId: 1, status: 1 })
 SmsFallbackJobSchema.index({ claimToken: 1 }, { sparse: true })
 SmsFallbackJobSchema.index({ attemptId: 1 }, { sparse: true })
 

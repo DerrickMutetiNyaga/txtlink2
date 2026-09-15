@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import connectDB from '@/lib/db/connect'
-import { SmsGatewayDevice } from '@/lib/db/models'
+import { SmsGatewayDevice, SystemSettings } from '@/lib/db/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import {
   generateGatewayToken,
@@ -12,6 +12,7 @@ import {
   encodeConnectionCode,
   INVALID_PUBLIC_ORIGIN_MESSAGE,
   resolveGatewayApiBaseUrl,
+  resolveIssuedGatewayRateLimits,
   resolvePublicOriginFromRequest,
 } from '@/lib/services/sms-gateway/connection-code'
 import mongoose from 'mongoose'
@@ -44,9 +45,18 @@ export async function POST(request: NextRequest) {
     const plainToken = generateGatewayToken()
     const tokenHash = hashGatewayToken(plainToken)
 
+    const settings = await SystemSettings.findOne()
+      .select('gatewayHourlyLimit gatewayDailyLimit gatewaySmsDelaySeconds gatewayPollIntervalSeconds')
+      .lean()
+
+    const rateLimits = resolveIssuedGatewayRateLimits(settings)
+
     if (existing) {
       existing.tokenHash = tokenHash
       existing.isActive = true
+      if (rateLimits.hourlyLimit != null) existing.hourlyLimit = rateLimits.hourlyLimit
+      if (rateLimits.dailyLimit != null) existing.dailyLimit = rateLimits.dailyLimit
+      if (rateLimits.smsDelaySeconds != null) existing.smsDelaySeconds = rateLimits.smsDelaySeconds
       clearGatewayTokenActivationFields(existing)
       await existing.save()
     } else {
@@ -56,10 +66,13 @@ export async function POST(request: NextRequest) {
         label: 'Phone Gateway',
         simLabel: '',
         isActive: true,
+        hourlyLimit: rateLimits.hourlyLimit,
+        dailyLimit: rateLimits.dailyLimit,
+        smsDelaySeconds: rateLimits.smsDelaySeconds,
       })
     }
 
-    const payload = buildGatewaySetupPayload(apiBaseUrl, plainToken)
+    const payload = buildGatewaySetupPayload(apiBaseUrl, plainToken, rateLimits)
     const connectionCode = encodeConnectionCode(payload)
 
     return NextResponse.json({

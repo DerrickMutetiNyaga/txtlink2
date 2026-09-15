@@ -16,13 +16,8 @@ import { mapProviderStatus, isFinalStatus } from './status-mapper'
 import { notifyDeliveryFailureAlert } from './failure-alert'
 import { MANUAL_COMPLETED_CAUSE, isManuallyCompleted } from '@/lib/services/sms-history/actionable'
 
-/** Final failure statuses that trigger a credit refund (business rule carried
- *  over from the previous implementation). provider_timeout is excluded on
- *  purpose: the outcome is unknown, so we do not give money back automatically. */
-const REFUNDABLE_FINAL_STATUSES = new Set(['failed', 'expired', 'rejected', 'undeliverable'])
-
-/** HostPinnacle cause for which credits are kept even on failure (existing rule) */
-const NON_REFUNDABLE_CAUSE = 'user has blacklisted sender id'
+/** Final failure statuses used for operator alerts. Credits are never refunded. */
+const ALERTABLE_FINAL_STATUSES = new Set(['failed', 'expired', 'rejected', 'undeliverable'])
 
 export interface SynchronizerOptions {
   client: HostPinnacleStatusClient
@@ -358,25 +353,7 @@ export class SmsStatusSynchronizer {
         now,
       })
 
-      if (
-        REFUNDABLE_FINAL_STATUSES.has(result.status) &&
-        !message.refunded &&
-        !(result.cause ?? '').toLowerCase().includes(NON_REFUNDABLE_CAUSE)
-      ) {
-        const refunded = await this.repository.refundIfNeeded({
-          messageId: message._id,
-          userId: message.userId,
-          credits: message.segments,
-        })
-        if (refunded) {
-          this.logger.info('credits refunded for failed message', {
-            messageId: message._id.toString(),
-            credits: message.segments,
-          })
-        }
-      }
-
-      if (REFUNDABLE_FINAL_STATUSES.has(result.status)) {
+      if (ALERTABLE_FINAL_STATUSES.has(result.status)) {
         // Fire-and-forget — never block the status pipeline on alert SMS.
         void notifyDeliveryFailureAlert({
           messageId: message._id,

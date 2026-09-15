@@ -208,8 +208,8 @@ export async function POST(request: NextRequest) {
     })
 
     // Apply the status through the shared synchronizer - the same code path
-    // used by the background worker and admin manual sync (refund rules,
-    // finalization, and rescheduling live in exactly one place).
+    // used by the background worker and admin manual sync (failed SMS never
+    // refund credits; finalization and rescheduling live in exactly one place).
     const { synchronizer } = await getSharedSynchronizer()
 
     const applyIds = [

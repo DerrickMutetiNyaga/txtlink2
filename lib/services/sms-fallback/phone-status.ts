@@ -44,7 +44,7 @@ export function getPhoneJobStatusLabel(status: string, phoneStatus?: string | nu
       return 'Claimed'
     case 'sending':
     case 'SUBMISSION_STARTED':
-      return 'Sending'
+      return 'Submission Started'
     case 'submission_unknown':
     case 'SUBMISSION_UNKNOWN':
       return 'Submission Unknown'

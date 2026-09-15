@@ -216,3 +216,16 @@ describe('StatusRepository.claimDueMessages', () => {
     expect(claimed[0]._id.toString()).not.toBe(newer._id.toString())
   })
 })
+
+describe('StatusRepository.refundIfNeeded', () => {
+  it('never returns credits for a failed SMS', async () => {
+    const repository = new StatusRepository()
+    const applied = await repository.refundIfNeeded({
+      messageId: new mongoose.Types.ObjectId(),
+      userId: new mongoose.Types.ObjectId(),
+      credits: 5,
+    })
+    expect(applied).toBe(false)
+  })
+})
+

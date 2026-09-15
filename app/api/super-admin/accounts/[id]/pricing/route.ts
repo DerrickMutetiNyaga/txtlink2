@@ -78,7 +78,7 @@ export async function POST(
       if (ucs2PricePerBlock !== undefined) pricingRule.ucs2PricePerBlock = ucs2PricePerBlock
       if (ucs2PricePerCharacter !== undefined) pricingRule.ucs2PricePerCharacter = ucs2PricePerCharacter
       pricingRule.chargeFailed = chargeFailed ?? pricingRule.chargeFailed
-      pricingRule.refundOnFail = refundOnFail ?? pricingRule.refundOnFail
+      pricingRule.refundOnFail = false
       pricingRule.updatedBy = new mongoose.Types.ObjectId(owner.userId)
       await pricingRule.save()
     } else {
@@ -103,7 +103,7 @@ export async function POST(
         roundPartialBlocks: roundPartialBlocks ?? true,
         minimumChargePerMessage,
         chargeFailed: chargeFailed ?? false,
-        refundOnFail: refundOnFail ?? true,
+        refundOnFail: false,
         updatedBy: new mongoose.Types.ObjectId(owner.userId),
       })
     }

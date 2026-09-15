@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
       ucs2PartN: 67,
       pricePerPart: 2.0,
       chargeFailed: false,
-      refundOnFail: true,
+      refundOnFail: false,
       updatedBy: new mongoose.Types.ObjectId(owner.userId),
     })
 

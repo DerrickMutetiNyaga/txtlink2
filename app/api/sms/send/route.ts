@@ -183,14 +183,14 @@ export async function POST(request: NextRequest) {
     try {
       // Deduct credits FIRST (immediate) - using findOneAndUpdate for atomic operation
       const updatedUser = await User.findOneAndUpdate(
-        { _id: userObjectId },
+        { _id: userObjectId, creditsBalance: { $gte: requiredCredits } },
         { $inc: { creditsBalance: -requiredCredits } },
         { new: true, session }
       )
 
       if (!updatedUser) {
         await session.abortTransaction()
-        return NextResponse.json({ error: 'User not found' }, { status: 404 })
+        return NextResponse.json({ error: 'Insufficient SMS credits' }, { status: 402 })
       }
 
       const newBalance = updatedUser.creditsBalance || 0
@@ -273,12 +273,15 @@ export async function POST(request: NextRequest) {
               error: routed.error || undefined,
             })
             if (!routed.ok) {
-              // Refund credits — the message could not be queued anywhere
-              await User.findByIdAndUpdate(userObjectId, {
-                $inc: { creditsBalance: requiredCredits },
+              await SmsMessage.findByIdAndUpdate(smsMessage._id, {
+                status: 'failed',
+                errorCode: 'PHONE_GATEWAY_QUEUE_FAILED',
+                errorMessage: routed.error || 'Could not queue SMS to phone gateway',
+                failedAt: new Date(),
+                finalizedAt: new Date(),
+                nextCheckAt: null,
+                refunded: false,
               })
-              await SmsMessage.findByIdAndUpdate(smsMessage._id, { refunded: true })
-              queueLowBalanceAlertSync(userObjectId)
             }
             return
           }
@@ -330,13 +333,7 @@ export async function POST(request: NextRequest) {
               error: errorMsg,
             })
 
-            // Refund credits on failure
-            await User.findByIdAndUpdate(userObjectId, {
-              $inc: { creditsBalance: requiredCredits },
-            })
-            queueLowBalanceAlertSync(userObjectId)
-
-            // Provider rejected the send outright: final failure, no further status checks
+            // Credits stay deducted — failed SMS is not refunded
             await SmsMessage.findByIdAndUpdate(smsMessage._id, {
               status: 'failed',
               errorCode: 'HP_API_ERROR',
@@ -344,7 +341,7 @@ export async function POST(request: NextRequest) {
               failedAt: new Date(),
               finalizedAt: new Date(),
               nextCheckAt: null,
-              refunded: true,
+              refunded: false,
             })
           } else {
             // Update SMS message with transaction ID
@@ -388,11 +385,7 @@ export async function POST(request: NextRequest) {
             stack: errorStack,
           })
 
-          // Refund credits on error
-          await User.findByIdAndUpdate(userObjectId, {
-            $inc: { creditsBalance: requiredCredits },
-          })
-          queueLowBalanceAlertSync(userObjectId)
+          // Credits stay deducted — failed SMS is not refunded
           await SmsMessage.findByIdAndUpdate(smsMessage._id, {
             status: 'failed',
             errorCode: 'ASYNC_ERROR',
@@ -400,7 +393,7 @@ export async function POST(request: NextRequest) {
             failedAt: new Date(),
             finalizedAt: new Date(),
             nextCheckAt: null,
-            refunded: true,
+            refunded: false,
           })
         }
       })

@@ -70,6 +70,19 @@ interface GatewayStatus {
   lastFailureCode?: string | null
   pendingPhoneJobs?: number
   blockedTopUpJobs?: number
+  rateLimits?: {
+    hourlyLimit: number
+    dailyLimit: number
+    smsDelaySeconds: number
+    source: string
+  }
+  throughput?: {
+    maxIn30Min: number
+    maxIn60Min: number
+    canMeet500In30Min: boolean
+    canMeet500In60Min: boolean
+    conflicts: Array<{ field: string; message: string; window: string }>
+  }
   diagnostics?: {
     lastHeartbeatAt?: string | null
     lastPendingRequestAt?: string | null
@@ -110,6 +123,26 @@ interface FallbackJobRow {
   failureCode?: string | null
   resetReason?: string | null
   isTest?: boolean
+  updatedAt?: string | null
+  canonicalStatus?: string | null
+  errorCategory?: string | null
+  submissionStartedAt?: string | null
+}
+
+interface QueueSummary {
+  pending: number
+  claimed: number
+  sending: number
+  sent: number
+  delivered: number
+  submissionUnknown: number
+  failed: number
+  topUpRequired: number
+  cancelled: number
+  queueDepth: number
+  oldestPendingAgeSeconds: number | null
+  oldestPendingAt: string | null
+  latestUpdateAt: string | null
 }
 
 interface QueuePagination {
@@ -167,13 +200,29 @@ function StatusBadge({
 function getJobBadgeVariant(
   displayStatus: string
 ): 'green' | 'red' | 'amber' | 'gray' | 'blue' {
-  if (['delivered', 'sent', 'delivered_via_phone', 'sent_via_phone'].includes(displayStatus)) {
+  if (['delivered', 'delivered_via_phone', 'DELIVERED_VIA_PHONE'].includes(displayStatus)) {
     return 'green'
   }
-  if (displayStatus === 'failed' || displayStatus === 'phone_failed') return 'red'
-  if (displayStatus === 'sending' || displayStatus === 'sending_via_phone') return 'blue'
+  if (['sent', 'sent_via_phone', 'SENT_VIA_PHONE'].includes(displayStatus)) {
+    return 'blue'
+  }
+  if (displayStatus === 'failed' || displayStatus === 'phone_failed' || displayStatus === 'PHONE_SEND_FAILED') {
+    return 'red'
+  }
+  if (
+    displayStatus === 'sending' ||
+    displayStatus === 'sending_via_phone' ||
+    displayStatus === 'SUBMISSION_STARTED' ||
+    displayStatus === 'claimed' ||
+    displayStatus === 'CLAIMED_FOR_PHONE'
+  ) {
+    return 'blue'
+  }
+  if (displayStatus === 'submission_unknown' || displayStatus === 'SUBMISSION_UNKNOWN') {
+    return 'amber'
+  }
   if (displayStatus === 'cancelled') return 'gray'
-  if (['blocked', 'requires_topup', 'phone_requires_topup'].includes(displayStatus)) {
+  if (['blocked', 'requires_topup', 'phone_requires_topup', 'TOP_UP_REQUIRED'].includes(displayStatus)) {
     return 'amber'
   }
   return 'amber'
@@ -214,6 +263,7 @@ export default function SmsGatewayPage() {
     hasNext: false,
     hasPrev: false,
   })
+  const [queueSummary, setQueueSummary] = useState<QueueSummary | null>(null)
   const [fallbackRetentionDays, setFallbackRetentionDays] = useState(3)
   const [showTestModal, setShowTestModal] = useState(false)
   const [testPhone, setTestPhone] = useState('')
@@ -238,43 +288,62 @@ export default function SmsGatewayPage() {
     }
   }, [])
 
-  const fetchStatus = useCallback(async () => {
+  const fetchGateway = useCallback(async () => {
     try {
       const token = localStorage.getItem('token')
-      const [gatewayRes, jobsRes] = await Promise.all([
-        fetch('/api/user/sms-gateway', {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        fetch(`/api/user/sms-fallback?filter=${queueFilter}&page=${queuePage}&limit=${queueLimit}`, {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-      ])
+      const gatewayRes = await fetch('/api/user/sms-gateway', {
+        headers: { Authorization: `Bearer ${token}` },
+      })
       if (gatewayRes.ok) {
         const data = await gatewayRes.json()
         setGateway(data.gateway)
-      }
-      if (jobsRes.ok) {
-        const data = await jobsRes.json()
-        setFallbackJobs(data.jobs || [])
-        if (data.pagination) {
-          setQueuePagination(data.pagination)
-        }
-        if (typeof data.retentionDays === 'number') {
-          setFallbackRetentionDays(data.retentionDays)
-        }
       }
     } catch (error) {
       console.error('Failed to fetch gateway status:', error)
     } finally {
       setLoading(false)
     }
+  }, [])
+
+  const fetchQueue = useCallback(async () => {
+    try {
+      const token = localStorage.getItem('token')
+      const jobsRes = await fetch(
+        `/api/user/sms-fallback?filter=${queueFilter}&page=${queuePage}&limit=${queueLimit}`,
+        { headers: { Authorization: `Bearer ${token}` } }
+      )
+      if (jobsRes.ok) {
+        const data = await jobsRes.json()
+        setFallbackJobs(data.jobs || [])
+        if (data.pagination) {
+          setQueuePagination(data.pagination)
+        }
+        if (data.summary) {
+          setQueueSummary(data.summary)
+        }
+        if (typeof data.retentionDays === 'number') {
+          setFallbackRetentionDays(data.retentionDays)
+        }
+      }
+    } catch (error) {
+      console.error('Failed to fetch phone queue:', error)
+    }
   }, [queueFilter, queuePage, queueLimit])
 
+  const fetchStatus = useCallback(async () => {
+    await Promise.all([fetchGateway(), fetchQueue()])
+  }, [fetchGateway, fetchQueue])
+
   useEffect(() => {
-    fetchStatus()
-    const interval = setInterval(fetchStatus, 30000)
-    return () => clearInterval(interval)
-  }, [fetchStatus])
+    fetchGateway()
+    fetchQueue()
+    const queueTimer = setInterval(fetchQueue, 1500)
+    const gatewayTimer = setInterval(fetchGateway, 10000)
+    return () => {
+      clearInterval(queueTimer)
+      clearInterval(gatewayTimer)
+    }
+  }, [fetchGateway, fetchQueue])
 
   const handleCopy = async (text: string, field: string) => {
     try {
@@ -1377,7 +1446,8 @@ export default function SmsGatewayPage() {
                 <div>
                   <h2 className="text-base font-semibold text-[#0F172A]">Phone Fallback Queue</h2>
                   <p className="text-sm text-[#64748B] mt-0.5">
-                    Messages waiting for or processed by the Android gateway.
+                    Messages waiting for or processed by the Android gateway. Sent is not Delivered
+                    — the next SMS can go after SENT.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -1433,9 +1503,54 @@ export default function SmsGatewayPage() {
                 </div>
               </div>
 
+              {gateway?.throughput && !gateway.throughput.canMeet500In30Min ? (
+                <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+                  <p className="font-semibold">SMS rate configuration cannot reach 500 SMS / 30 minutes</p>
+                  <p className="mt-1 text-xs">
+                    Current issued limits: {gateway.rateLimits?.hourlyLimit}/hour,{' '}
+                    {gateway.rateLimits?.dailyLimit}/day, {gateway.rateLimits?.smsDelaySeconds}s delay.
+                    Max in 30 min: {gateway.throughput.maxIn30Min}. Max in 60 min:{' '}
+                    {gateway.throughput.maxIn60Min}. These Android pacing limits were not raised
+                    automatically — a super-admin can change the connection-code defaults.
+                  </p>
+                  <ul className="mt-2 list-disc pl-5 text-xs space-y-1">
+                    {(gateway.throughput.conflicts || []).slice(0, 6).map((c) => (
+                      <li key={`${c.field}-${c.window}`}>{c.message}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {queueSummary ? (
+                <div className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-8 gap-2 mb-4">
+                  {[
+                    ['Pending', queueSummary.pending],
+                    ['Claimed', queueSummary.claimed],
+                    ['Submission Started', queueSummary.sending],
+                    ['Sent', queueSummary.sent],
+                    ['Delivered', queueSummary.delivered],
+                    ['Unknown', queueSummary.submissionUnknown],
+                    ['Failed', queueSummary.failed],
+                    ['Top Up Required', queueSummary.topUpRequired],
+                  ].map(([label, count]) => (
+                    <div
+                      key={String(label)}
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2"
+                    >
+                      <p className="text-[10px] uppercase tracking-wide text-[#64748B]">{label}</p>
+                      <p className="text-lg font-semibold text-[#0F172A]">{count}</p>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-4">
                 <p className="text-xs text-[#64748B]">
-                  Showing up to {queueLimit} jobs per page. Completed jobs auto-delete after{' '}
+                  Queue depth {queueSummary?.queueDepth ?? '—'}
+                  {queueSummary?.oldestPendingAgeSeconds != null
+                    ? ` · oldest pending ${Math.round(queueSummary.oldestPendingAgeSeconds / 60)} min`
+                    : ''}
+                  . Showing up to {queueLimit} jobs per page. Completed jobs auto-delete after{' '}
                   <strong className="text-[#0F172A]">{fallbackRetentionDays}</strong> day
                   {fallbackRetentionDays === 1 ? '' : 's'} (max 3 days). Change in{' '}
                   <a href="/app/settings" className="text-[#2F9B73] hover:underline">
@@ -1453,7 +1568,7 @@ export default function SmsGatewayPage() {
                     }}
                     className="h-8 rounded-lg border border-[#E2E8F0] bg-white px-2 text-sm text-[#0F172A] focus:outline-none focus:ring-2 focus:ring-[#2F9B73]/20 focus:border-[#2F9B73]"
                   >
-                    {[10, 25, 50, 100].map((n) => (
+                    {[25, 50, 100].map((n) => (
                       <option key={n} value={n}>
                         {n}
                       </option>
@@ -1486,17 +1601,18 @@ export default function SmsGatewayPage() {
                         <th className="pb-3 pr-3 font-semibold">Message</th>
                         <th className="pb-3 pr-3 font-semibold">Source</th>
                         <th className="pb-3 pr-3 font-semibold">Phone Status</th>
-                        <th className="pb-3 pr-3 font-semibold">Attempts</th>
-                        <th className="pb-3 pr-3 font-semibold">Last Device</th>
-                        <th className="pb-3 pr-3 font-semibold">Last Error</th>
+                        <th className="pb-3 pr-3 font-semibold">Attempt</th>
+                        <th className="pb-3 pr-3 font-semibold">Device</th>
+                        <th className="pb-3 pr-3 font-semibold">Last update</th>
+                        <th className="pb-3 pr-3 font-semibold">Error</th>
                         <th className="pb-3 font-semibold">Actions</th>
                       </tr>
                     </thead>
                     <tbody>
                       {fallbackJobs.map((job) => {
                         const isBusy = jobActionId === job.id
-                        const displayStatus = job.phoneStatus || job.status
-                        const statusLabel = getPhoneJobStatusLabel(displayStatus, job.phoneStatus)
+                        const displayStatus = job.canonicalStatus || job.phoneStatus || job.status
+                        const statusLabel = getPhoneJobStatusLabel(job.status, displayStatus)
                         const canCancel =
                           job.status !== 'cancelled' &&
                           !['delivered', 'sent'].includes(job.status)
@@ -1548,11 +1664,20 @@ export default function SmsGatewayPage() {
                             >
                               {job.deviceName || '—'}
                             </td>
+                            <td className="py-3 pr-3 whitespace-nowrap text-xs text-[#64748B]">
+                              {job.updatedAt
+                                ? new Date(job.updatedAt).toLocaleTimeString('en-US', {
+                                    hour: '2-digit',
+                                    minute: '2-digit',
+                                    second: '2-digit',
+                                  })
+                                : '—'}
+                            </td>
                             <td
                               className="py-3 pr-3 text-xs text-[#EF4444] max-w-[120px] truncate"
                               title={job.failureReason || job.failureCode || undefined}
                             >
-                              {job.failureReason || job.failureCode || '—'}
+                              {job.errorCategory || job.failureCode || job.failureReason || '—'}
                             </td>
                             <td className="py-3">
                               <div className="flex items-center gap-1">

@@ -97,6 +97,10 @@ interface SystemSettings {
   hostpinnacleTimeout?: number
   hostpinnacleSmsSendTimeout?: number
   hostpinnacleStatusTimeout?: number
+  gatewayHourlyLimit?: number
+  gatewayDailyLimit?: number
+  gatewaySmsDelaySeconds?: number
+  gatewayPollIntervalSeconds?: number
 }
 
 export default function SuperAdminSettingsPage() {
@@ -675,6 +679,56 @@ export default function SuperAdminSettingsPage() {
                   variant="default"
                 />
               </div>
+              <div className="mt-3 p-4 bg-[#F1F5F9] rounded-lg border border-[#E5E7EB] space-y-3">
+                <Label className="text-sm font-medium text-[#020617]">Phone Gateway rate defaults</Label>
+                <p className="text-xs text-[#64748B]">
+                  Issued on new connection codes only. Existing Android apps are not changed until a
+                  new code is scanned. Authorized high-speed test defaults: 1200/hour, 2000/day, 3s
+                  delay. 500 SMS / 30 minutes is mathematically possible with these values.
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <Label className="text-xs text-[#64748B]">Hourly limit</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      value={formData.gatewayHourlyLimit ?? 1200}
+                      onChange={(e) => updateField('gatewayHourlyLimit', parseInt(e.target.value) || 0)}
+                      className="border-[#E5E7EB] bg-white text-[#020617] text-sm"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-[#64748B]">Daily limit</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      value={formData.gatewayDailyLimit ?? 2000}
+                      onChange={(e) => updateField('gatewayDailyLimit', parseInt(e.target.value) || 0)}
+                      className="border-[#E5E7EB] bg-white text-[#020617] text-sm"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-[#64748B]">SMS delay (seconds)</Label>
+                    <Input
+                      type="number"
+                      min="0"
+                      value={formData.gatewaySmsDelaySeconds ?? 3}
+                      onChange={(e) => updateField('gatewaySmsDelaySeconds', parseInt(e.target.value) || 0)}
+                      className="border-[#E5E7EB] bg-white text-[#020617] text-sm"
+                    />
+                  </div>
+                  <div>
+                    <Label className="text-xs text-[#64748B]">Poll interval (seconds)</Label>
+                    <Input
+                      type="number"
+                      min="1"
+                      value={formData.gatewayPollIntervalSeconds ?? 10}
+                      onChange={(e) => updateField('gatewayPollIntervalSeconds', parseInt(e.target.value) || 10)}
+                      className="border-[#E5E7EB] bg-white text-[#020617] text-sm"
+                    />
+                  </div>
+                </div>
+              </div>
               <div className="mt-3 p-4 bg-[#F1F5F9] rounded-lg border border-[#E5E7EB] space-y-2">
                 <Label className="text-sm font-medium text-[#020617]">Failure alert phone</Label>
                 <p className="text-xs text-[#64748B]">
@@ -996,7 +1050,7 @@ export default function SuperAdminSettingsPage() {
               <div className="flex items-center justify-between p-4 bg-[#F1F5F9] rounded-lg border border-[#E5E7EB]">
                 <div>
                   <Label className="text-sm font-medium text-[#020617]">Default Charge on Failure</Label>
-                  <p className="text-xs text-[#64748B] mt-1">Charge users for failed SMS by default</p>
+                  <p className="text-xs text-[#64748B] mt-1">Credits are deducted at send time and kept even if the SMS fails</p>
                 </div>
                 <Switch
                   checked={formData.defaultChargeOnFailure || false}
@@ -1008,11 +1062,11 @@ export default function SuperAdminSettingsPage() {
               <div className="flex items-center justify-between p-4 bg-[#F1F5F9] rounded-lg border border-[#E5E7EB]">
                 <div>
                   <Label className="text-sm font-medium text-[#020617]">Default Refund on Failure</Label>
-                  <p className="text-xs text-[#64748B] mt-1">Automatically refund failed SMS by default</p>
+                  <p className="text-xs text-[#64748B] mt-1">Failed SMS never return credits. Keep this off so charges stick.</p>
                 </div>
                 <Switch
-                  checked={formData.defaultRefundOnFailure !== false}
-                  onCheckedChange={(checked) => updateField('defaultRefundOnFailure', checked)}
+                  checked={false}
+                  disabled
                   variant="default"
                 />
               </div>

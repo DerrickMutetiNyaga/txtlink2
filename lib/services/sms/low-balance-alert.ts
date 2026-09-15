@@ -184,14 +184,7 @@ export async function syncLowBalanceAlerts(
       },
     ])
 
-    const refundAlert = async (errorCode: string, errorMessage: string) => {
-      await User.updateOne(
-        { _id: userObjectId },
-        {
-          $inc: { creditsBalance: requiredCredits },
-          $pull: { lowBalanceAlertedThresholds: { $in: claimed } },
-        }
-      )
+    const markAlertFailed = async (errorCode: string, errorMessage: string) => {
       await SmsMessage.findByIdAndUpdate(smsMessage._id, {
         status: 'failed',
         errorCode,
@@ -199,7 +192,7 @@ export async function syncLowBalanceAlerts(
         failedAt: new Date(),
         finalizedAt: new Date(),
         nextCheckAt: null,
-        refunded: true,
+        refunded: false,
         profitKes: 0,
       })
     }
@@ -222,7 +215,7 @@ export async function syncLowBalanceAlerts(
 
       if (!result.success) {
         console.error('[low-balance-alert] SMS send failed:', result.error || result)
-        await refundAlert('HP_API_ERROR', result.error || result.message || 'Low-balance alert send failed')
+        await markAlertFailed('HP_API_ERROR', result.error || result.message || 'Low-balance alert send failed')
         return
       }
 
@@ -241,7 +234,7 @@ export async function syncLowBalanceAlerts(
       }
     } catch (sendError) {
       console.error('[low-balance-alert] send error:', sendError)
-      await refundAlert(
+      await markAlertFailed(
         'ASYNC_ERROR',
         sendError instanceof Error ? sendError.message : 'Low-balance alert send failed'
       )

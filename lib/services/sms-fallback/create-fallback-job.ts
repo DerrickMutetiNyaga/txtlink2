@@ -98,6 +98,7 @@ export async function createOrUpdatePhoneFallbackJob(
   const jobPayload = {
     status: 'pending' as const,
     phoneStatus: 'pending' as const,
+    canonicalStatus: 'QUEUED_FOR_PHONE' as const,
     recipientPhone: phone,
     normalizedPhone: normalized,
     message: resolved.body,

@@ -7,7 +7,9 @@ import {
 import { parseGatewayJobId } from '@/lib/services/sms-gateway/job-lifecycle'
 import { validateJobClaim } from '@/lib/services/sms-gateway/claim-validation'
 import { recordGatewayConnectionDiagnostic } from '@/lib/services/sms-gateway/diagnostics'
-import { elapsedMs, nowMs } from '@/lib/services/sms-gateway/timing'
+import { elapsedMs, jsonWithGatewayTiming, nowMs } from '@/lib/services/sms-gateway/timing'
+import { logGatewayTiming } from '@/lib/services/sms-gateway/metrics'
+import { fireAndForget } from '@/lib/services/sms-gateway/side-effects'
 
 type RouteContext = { params: Promise<{ jobId: string }> }
 
@@ -77,35 +79,50 @@ export async function POST(request: NextRequest, context: RouteContext) {
       renew,
     })
 
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
+    const totalMs = elapsedMs(startedAt)
+    logGatewayTiming({
+      metric: 'validateClaimMs',
+      ms: totalMs,
+      job: rawJobId,
       httpStatus: 200,
-      durationMs: elapsedMs(startedAt),
-      kind: 'status',
-      gatewayDeviceIdHeader,
     })
+    fireAndForget(
+      recordGatewayConnectionDiagnostic({
+        deviceId,
+        route: ROUTE,
+        httpStatus: 200,
+        durationMs: totalMs,
+        kind: 'status',
+        gatewayDeviceIdHeader,
+      })
+    )
 
-    return NextResponse.json({
-      valid: result.valid,
-      reason: result.reason || null,
-      canonicalStatus: result.canonicalStatus || null,
-      claimExpiresAt: result.claimExpiresAt
-        ? new Date(result.claimExpiresAt).toISOString()
-        : null,
-      serverRevision: result.serverRevision ?? null,
-      renewed: Boolean(result.valid && renew),
-    })
+    return jsonWithGatewayTiming(
+      {
+        valid: result.valid,
+        reason: result.reason || null,
+        canonicalStatus: result.canonicalStatus || null,
+        claimExpiresAt: result.claimExpiresAt
+          ? new Date(result.claimExpiresAt).toISOString()
+          : null,
+        serverRevision: result.serverRevision ?? null,
+        renewed: Boolean(result.valid && renew),
+      },
+      200,
+      { total: totalMs }
+    )
   } catch (error: any) {
     console.error('SMS gateway validate-claim error:', error)
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
-      httpStatus: 500,
-      durationMs: elapsedMs(startedAt),
-      kind: 'status',
-      gatewayDeviceIdHeader,
-    }).catch(() => undefined)
+    fireAndForget(
+      recordGatewayConnectionDiagnostic({
+        deviceId,
+        route: ROUTE,
+        httpStatus: 500,
+        durationMs: elapsedMs(startedAt),
+        kind: 'status',
+        gatewayDeviceIdHeader,
+      })
+    )
     return NextResponse.json(
       { valid: false, message: 'Internal server error' },
       { status: 500 }

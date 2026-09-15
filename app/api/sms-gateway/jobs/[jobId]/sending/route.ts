@@ -12,21 +12,34 @@ import {
 } from '@/lib/services/sms-gateway/job-lifecycle'
 import { computeClaimExpiresAt } from '@/lib/services/sms-gateway/claim-lease'
 import { recordGatewayConnectionDiagnostic } from '@/lib/services/sms-gateway/diagnostics'
-import { elapsedMs, nowMs } from '@/lib/services/sms-gateway/timing'
-import {
-  canTransitionCanonical,
-  toCanonicalStatus,
-} from '@/lib/services/sms-gateway/canonical-status'
+import { elapsedMs, jsonWithGatewayTiming, nowMs } from '@/lib/services/sms-gateway/timing'
+import { toCanonicalStatus } from '@/lib/services/sms-gateway/canonical-status'
+import { fireAndForget } from '@/lib/services/sms-gateway/side-effects'
+import { logGatewayTiming } from '@/lib/services/sms-gateway/metrics'
+import { isValidSmsMessageId } from '@/lib/services/sms-gateway/phone-status-routes'
 
 type RouteContext = { params: Promise<{ jobId: string }> }
 
 const ROUTE = 'POST /api/sms-gateway/jobs/[jobId]/sending'
 
+const SENDING_ACK_PROJECTION = {
+  status: 1,
+  canonicalStatus: 1,
+  attemptId: 1,
+  claimToken: 1,
+  attempts: 1,
+  claimExpiresAt: 1,
+  serverRevision: 1,
+  isTest: 1,
+  originalSmsId: 1,
+  claimedByDeviceId: 1,
+  lockedBy: 1,
+  deviceName: 1,
+} as const
+
 /**
  * Mark modem submission started (CLAIMED → SUBMISSION_STARTED).
- *
- * New Android: requires claimToken + attemptId (idempotent for same attempt).
- * Legacy Android: accepted without tokens while job is claimed/pending by this device.
+ * Success path is a single findOneAndUpdate. Does not $inc attempts.
  */
 export async function POST(request: NextRequest, context: RouteContext) {
   const { jobId: rawJobId } = await context.params
@@ -83,91 +96,12 @@ export async function POST(request: NextRequest, context: RouteContext) {
 
     await connectDB()
 
-    const existing = await SmsFallbackJob.findOne({
+    const now = new Date()
+    const claimExpiresAt = computeClaimExpiresAt(now)
+
+    const filter: Record<string, unknown> = {
       _id: jobId,
       userId: auth.device.userId,
-    }).lean()
-
-    const statusBefore = existing?.status ?? null
-    const canonicalBefore = toCanonicalStatus(existing?.status, existing?.canonicalStatus)
-
-    if (!existing) {
-      return NextResponse.json({ success: false, message: 'Job not found' }, { status: 404 })
-    }
-
-    // Idempotent: same attempt already in SUBMISSION_STARTED
-    if (
-      existing.status === 'sending' &&
-      (existing.claimedByDeviceId === lockedBy || existing.lockedBy === lockedBy)
-    ) {
-      if (!legacyMode) {
-        if (claimToken && existing.claimToken && existing.claimToken !== claimToken) {
-          return NextResponse.json(
-            { success: false, code: 'CLAIM_TOKEN_MISMATCH', message: 'Claim token mismatch' },
-            { status: 409 }
-          )
-        }
-        if (attemptId && existing.attemptId && existing.attemptId !== attemptId) {
-          return NextResponse.json(
-            { success: false, code: 'ATTEMPT_ID_MISMATCH', message: 'Attempt ID mismatch' },
-            { status: 409 }
-          )
-        }
-      }
-
-      await recordGatewayConnectionDiagnostic({
-        deviceId,
-        route: ROUTE,
-        httpStatus: 200,
-        durationMs: elapsedMs(startedAt),
-        kind: 'status',
-        gatewayDeviceIdHeader,
-      })
-
-      return NextResponse.json({
-        success: true,
-        message: 'Job already marked as sending',
-        jobStatus: 'sending',
-        canonicalStatus: 'SUBMISSION_STARTED',
-        attemptId: existing.attemptId || null,
-        claimToken: existing.claimToken || null,
-        attemptNumber: existing.attempts || 0,
-        duplicate: true,
-        serverRevision: existing.serverRevision ?? null,
-      })
-    }
-
-    // SUBMISSION_UNKNOWN is terminal for automatic resend — never start a new modem attempt.
-    // Late SENT/DELIVERED callbacks recover via /sent|/delivered with matching attemptId.
-    if (existing.status === 'submission_unknown' || canonicalBefore === 'SUBMISSION_UNKNOWN') {
-      return NextResponse.json(
-        {
-          success: false,
-          code: 'SUBMISSION_UNKNOWN',
-          message:
-            'Submission may have already occurred — awaiting late SENT/DELIVERED; no automatic resend',
-          canonicalStatus: 'SUBMISSION_UNKNOWN',
-        },
-        { status: 409 }
-      )
-    }
-
-    if (isTerminalFallbackJobStatus(existing.status)) {
-      return NextResponse.json(
-        { success: false, message: 'Already claimed or already processed' },
-        { status: 409 }
-      )
-    }
-
-    if (!canTransitionCanonical(canonicalBefore, 'SUBMISSION_STARTED')) {
-      return NextResponse.json(
-        {
-          success: false,
-          code: 'STATUS_REGRESSION',
-          message: `Cannot transition ${canonicalBefore} → SUBMISSION_STARTED`,
-        },
-        { status: 409 }
-      )
     }
 
     if (!legacyMode) {
@@ -181,55 +115,31 @@ export async function POST(request: NextRequest, context: RouteContext) {
           { status: 400 }
         )
       }
-      if (existing.claimToken !== claimToken) {
-        return NextResponse.json(
-          { success: false, code: 'CLAIM_TOKEN_MISMATCH', message: 'Claim token mismatch' },
-          { status: 409 }
-        )
-      }
-      if (existing.attemptId !== attemptId) {
-        return NextResponse.json(
-          { success: false, code: 'ATTEMPT_ID_MISMATCH', message: 'Attempt ID mismatch' },
-          { status: 409 }
-        )
-      }
-      const owner = existing.claimedByDeviceId || existing.lockedBy || existing.assignedDeviceId
-      if (owner && owner !== lockedBy) {
-        return NextResponse.json(
-          { success: false, code: 'WRONG_DEVICE', message: 'Job claimed by another device' },
-          { status: 403 }
-        )
-      }
-      if (existing.claimExpiresAt && new Date(existing.claimExpiresAt).getTime() < Date.now()) {
-        return NextResponse.json(
-          { success: false, code: 'CLAIM_EXPIRED', message: 'Claim expired' },
-          { status: 409 }
-        )
-      }
-    }
-
-    const now = new Date()
-    const claimExpiresAt = computeClaimExpiresAt(now)
-
-    // Atomic transition: claimed|pending → sending for this device.
-    // Does NOT $inc attempts again (attempt created at pending claim).
-    const filter: Record<string, unknown> = {
-      _id: jobId,
-      userId: auth.device.userId,
-      status: { $in: legacyMode ? ['claimed', 'pending'] : ['claimed'] },
-    }
-    if (!legacyMode) {
       filter.claimToken = claimToken
       filter.attemptId = attemptId
-      filter.$or = [
-        { claimedByDeviceId: lockedBy },
-        { lockedBy: lockedBy },
-        { assignedDeviceId: lockedBy },
+      filter.$and = [
+        {
+          $or: [
+            { claimedByDeviceId: lockedBy },
+            { lockedBy },
+            { assignedDeviceId: lockedBy },
+          ],
+        },
+        {
+          $or: [
+            { status: 'sending' },
+            {
+              status: 'claimed',
+              $or: [{ claimExpiresAt: { $gt: now } }, { claimExpiresAt: null }],
+            },
+          ],
+        },
       ]
     } else {
+      filter.status = { $in: ['claimed', 'pending', 'sending'] }
       filter.$or = [
         { claimedByDeviceId: lockedBy },
-        { lockedBy: lockedBy },
+        { lockedBy },
         { assignedDeviceId: lockedBy },
         { claimedByDeviceId: { $exists: false }, lockedBy: { $exists: false } },
         { claimedByDeviceId: null },
@@ -257,97 +167,175 @@ export async function POST(request: NextRequest, context: RouteContext) {
         },
         $inc: { serverRevision: 1 },
       },
-      { new: true }
+      { new: true, projection: SENDING_ACK_PROJECTION }
     )
 
-    if (!job) {
-      // Race: another request won, or already moved — re-read for idempotent success
-      const again = await SmsFallbackJob.findOne({ _id: jobId, userId: auth.device.userId }).lean()
-      if (
-        again?.status === 'sending' &&
-        (again.claimedByDeviceId === lockedBy || again.lockedBy === lockedBy) &&
-        (!attemptId || !again.attemptId || again.attemptId === attemptId)
-      ) {
-        return NextResponse.json({
+    if (job) {
+      const totalMs = elapsedMs(startedAt)
+      logGatewayTiming({
+        metric: 'sendingAckMs',
+        ms: totalMs,
+        job: rawJobId,
+        httpStatus: 200,
+      })
+
+      if (!job.isTest && isValidSmsMessageId(job.originalSmsId)) {
+        fireAndForget(
+          SmsMessage.findByIdAndUpdate(job.originalSmsId, {
+            fallbackStatus: 'sending_via_phone',
+          }),
+          'sms-gateway-sms-projection'
+        )
+      }
+
+      fireAndForget(
+        recordGatewayConnectionDiagnostic({
+          deviceId,
+          route: ROUTE,
+          httpStatus: 200,
+          durationMs: totalMs,
+          kind: 'status',
+          gatewayDeviceIdHeader,
+        })
+      )
+
+      return jsonWithGatewayTiming(
+        {
+          success: true,
+          message: 'Job marked as sending',
+          jobStatus: 'sending',
+          canonicalStatus: 'SUBMISSION_STARTED',
+          attemptId: job.attemptId || null,
+          attemptNumber: job.attempts || 0,
+          claimExpiresAt: job.claimExpiresAt,
+          serverRevision: job.serverRevision ?? null,
+          duplicate: false,
+          sendingAckMs: totalMs,
+        },
+        200,
+        { total: totalMs }
+      )
+    }
+
+    const existing = await SmsFallbackJob.findOne({
+      _id: jobId,
+      userId: auth.device.userId,
+    })
+      .select(
+        'status canonicalStatus attemptId claimToken attempts claimExpiresAt serverRevision claimedByDeviceId lockedBy'
+      )
+      .lean()
+
+    const statusBefore = existing?.status ?? null
+    const canonicalBefore = toCanonicalStatus(existing?.status, existing?.canonicalStatus)
+    const totalMs = elapsedMs(startedAt)
+
+    if (!existing) {
+      return NextResponse.json({ success: false, message: 'Job not found' }, { status: 404 })
+    }
+
+    if (
+      existing.status === 'sending' &&
+      (existing.claimedByDeviceId === lockedBy || existing.lockedBy === lockedBy) &&
+      (!attemptId || !existing.attemptId || existing.attemptId === attemptId)
+    ) {
+      logGatewayTiming({ metric: 'sendingAckMs', ms: totalMs, job: rawJobId, httpStatus: 200 })
+      return jsonWithGatewayTiming(
+        {
           success: true,
           message: 'Job already marked as sending',
           jobStatus: 'sending',
           canonicalStatus: 'SUBMISSION_STARTED',
+          attemptId: existing.attemptId || null,
+          attemptNumber: existing.attempts || 0,
           duplicate: true,
-          attemptId: again.attemptId || null,
-          attemptNumber: again.attempts || 0,
-          serverRevision: again.serverRevision ?? null,
-        })
-      }
+          serverRevision: existing.serverRevision ?? null,
+          sendingAckMs: totalMs,
+        },
+        200,
+        { total: totalMs }
+      )
+    }
 
-      logGatewayJobAction({
-        route: ROUTE,
-        jobId: rawJobId,
-        deviceName: deviceName || auth.device.boundDeviceName,
-        statusBefore,
-        statusAfter: statusBefore,
-        responseCode: 409,
-        message: 'Already claimed or already processed',
-      })
+    if (existing.status === 'submission_unknown' || canonicalBefore === 'SUBMISSION_UNKNOWN') {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'SUBMISSION_UNKNOWN',
+          message:
+            'Submission may have already occurred — awaiting late SENT/DELIVERED; no automatic resend',
+          canonicalStatus: 'SUBMISSION_UNKNOWN',
+        },
+        { status: 409 }
+      )
+    }
+
+    if (isTerminalFallbackJobStatus(existing.status)) {
       return NextResponse.json(
         { success: false, message: 'Already claimed or already processed' },
         { status: 409 }
       )
     }
 
-    if (!job.isTest) {
-      await SmsMessage.findByIdAndUpdate(job.originalSmsId, {
-        fallbackStatus: 'sending_via_phone',
-      })
+    if (!legacyMode && existing.claimToken && claimToken && existing.claimToken !== claimToken) {
+      return NextResponse.json(
+        { success: false, code: 'CLAIM_TOKEN_MISMATCH', message: 'Claim token mismatch' },
+        { status: 409 }
+      )
+    }
+    if (!legacyMode && existing.attemptId && attemptId && existing.attemptId !== attemptId) {
+      return NextResponse.json(
+        { success: false, code: 'ATTEMPT_ID_MISMATCH', message: 'Attempt ID mismatch' },
+        { status: 409 }
+      )
+    }
+    if (
+      !legacyMode &&
+      existing.claimExpiresAt &&
+      new Date(existing.claimExpiresAt).getTime() < Date.now() &&
+      existing.status === 'claimed'
+    ) {
+      return NextResponse.json(
+        { success: false, code: 'CLAIM_EXPIRED', message: 'Claim expired' },
+        { status: 409 }
+      )
     }
 
     logGatewayJobAction({
       route: ROUTE,
       jobId: rawJobId,
-      deviceName: job.deviceName,
-      statusBefore: statusBefore || 'claimed',
-      statusAfter: 'sending',
-      responseCode: 200,
-      extra: { attempts: job.attempts, legacyMode },
+      deviceName: deviceName || auth.device.boundDeviceName,
+      statusBefore,
+      statusAfter: statusBefore,
+      responseCode: 409,
+      message: 'Already claimed or already processed',
     })
-
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
-      httpStatus: 200,
-      durationMs: elapsedMs(startedAt),
-      kind: 'status',
-      gatewayDeviceIdHeader,
-    })
-
-    return NextResponse.json({
-      success: true,
-      message: 'Job marked as sending',
-      jobStatus: 'sending',
-      canonicalStatus: 'SUBMISSION_STARTED',
-      attemptId: job.attemptId || null,
-      claimToken: job.claimToken || null,
-      attemptNumber: job.attempts || 0,
-      claimExpiresAt: job.claimExpiresAt,
-      serverRevision: job.serverRevision ?? null,
-      legacyMode,
-    })
-  } catch (error: any) {
-    console.error('SMS gateway job sending error:', error)
+    logGatewayTiming({ metric: 'sendingAckMs', ms: totalMs, job: rawJobId, httpStatus: 409 })
+    return NextResponse.json(
+      { success: false, message: 'Already claimed or already processed' },
+      { status: 409 }
+    )
+  } catch (error: unknown) {
+    console.error(
+      'SMS gateway job sending error:',
+      error instanceof Error ? error.message : error
+    )
     logGatewayJobAction({
       route: ROUTE,
       jobId: rawJobId,
       responseCode: 500,
-      message: error?.message,
+      message: error instanceof Error ? error.message : 'error',
     })
-    await recordGatewayConnectionDiagnostic({
-      deviceId,
-      route: ROUTE,
-      httpStatus: 500,
-      durationMs: elapsedMs(startedAt),
-      kind: 'status',
-      gatewayDeviceIdHeader,
-    }).catch(() => undefined)
+    fireAndForget(
+      recordGatewayConnectionDiagnostic({
+        deviceId,
+        route: ROUTE,
+        httpStatus: 500,
+        durationMs: elapsedMs(startedAt),
+        kind: 'status',
+        gatewayDeviceIdHeader,
+      })
+    )
     return NextResponse.json(
       { success: false, message: 'Internal server error' },
       { status: 500 }
