@@ -4,6 +4,7 @@ import { SmsMessage } from '@/lib/db/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import { isPhoneDeliveredFallbackStatus } from '@/lib/services/sms-fallback/phone-status'
 import { createOrUpdatePhoneFallbackJob } from '@/lib/services/sms-fallback/create-fallback-job'
+import { chargeResendCredits } from '@/lib/services/credits/charge-resend'
 import mongoose from 'mongoose'
 
 type RouteContext = { params: Promise<{ messageId: string }> }
@@ -24,12 +25,17 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: 'Message already delivered' }, { status: 400 })
     }
 
+    const charged = await chargeResendCredits(userId, sms)
+    if (!charged.ok) {
+      return NextResponse.json({ error: charged.error }, { status: 402 })
+    }
+
     const result = await createOrUpdatePhoneFallbackJob(sms, { resetExisting: true })
     if (!result.ok) {
       return NextResponse.json({ error: result.error || 'Failed to queue phone fallback' }, { status: 400 })
     }
 
-    return NextResponse.json({ success: true, message: 'Queued for phone fallback', jobId: result.jobId })
+    return NextResponse.json({ success: true, message: 'Queued for phone fallback. Credits were charged.', jobId: result.jobId })
   } catch (error: any) {
     if (error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

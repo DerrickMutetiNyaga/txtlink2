@@ -335,8 +335,12 @@ export default function SMSHistoryPage() {
     }
   }, [buildQueryParams, page, limit, toast])
 
-  const applyMessagePatches = useCallback((updates: Array<Partial<SMSMessage> & { id: string }>) => {
+  const applyMessagePatches = useCallback((
+    updates: Array<Partial<SMSMessage> & { id: string }>,
+    options?: { adjustStats?: boolean }
+  ) => {
     if (!updates.length) return
+    const adjustStats = options?.adjustStats !== false
 
     const byId = new Map(updates.map((u) => [u.id, u]))
 
@@ -350,11 +354,11 @@ export default function SMSHistoryPage() {
         if (!patch) return row
 
         const wasPending = ['sent', 'queued', 'processing', 'retrying', 'pending'].includes(row.status)
-        const wasFailed = row.status === 'failed'
+        const wasFailed = ['failed', 'expired', 'rejected', 'undeliverable', 'provider_timeout'].includes(row.status)
         const wasDelivered = row.status === 'delivered'
         const nextStatus = patch.status || row.status
         const nowPending = ['sent', 'queued', 'processing', 'retrying', 'pending'].includes(nextStatus)
-        const nowFailed = nextStatus === 'failed'
+        const nowFailed = ['failed', 'expired', 'rejected', 'undeliverable', 'provider_timeout'].includes(nextStatus)
         const nowDelivered = nextStatus === 'delivered'
 
         if (wasPending && !nowPending) pendingDelta -= 1
@@ -367,21 +371,19 @@ export default function SMSHistoryPage() {
         return { ...row, ...patch }
       })
 
-      if (deliveredDelta || failedDelta || pendingDelta) {
-        setDeliveryStats((stats) => ({
-          delivered: {
-            count: Math.max(0, stats.delivered.count + deliveredDelta),
-            percentage: stats.delivered.percentage,
-          },
-          failed: {
-            count: Math.max(0, stats.failed.count + failedDelta),
-            percentage: stats.failed.percentage,
-          },
-          pending: {
-            count: Math.max(0, stats.pending.count + pendingDelta),
-            percentage: stats.pending.percentage,
-          },
-        }))
+      if (adjustStats && (deliveredDelta || failedDelta || pendingDelta)) {
+        setDeliveryStats((stats) => {
+          const delivered = Math.max(0, stats.delivered.count + deliveredDelta)
+          const failed = Math.max(0, stats.failed.count + failedDelta)
+          const pending = Math.max(0, stats.pending.count + pendingDelta)
+          const total = delivered + failed + pending
+          const pct = (count: number) => (total > 0 ? Math.round((count / total) * 100) : 0)
+          return {
+            delivered: { count: delivered, percentage: pct(delivered) },
+            failed: { count: failed, percentage: pct(failed) },
+            pending: { count: pending, percentage: pct(pending) },
+          }
+        })
       }
 
       return next
@@ -392,6 +394,18 @@ export default function SMSHistoryPage() {
       const patch = byId.get(prev.id)
       return patch ? { ...prev, ...patch } : prev
     })
+  }, [])
+
+  const applyDeliveryStats = useCallback((
+    stats: {
+      delivered: { count: number; percentage: number }
+      failed: { count: number; percentage: number }
+      pending: { count: number; percentage: number }
+    },
+    insights?: Array<{ reason: string; count: number; percentage: number }>
+  ) => {
+    setDeliveryStats(stats)
+    if (insights) setFailureInsights(insights)
   }, [])
 
   // Debounce search input
@@ -1076,6 +1090,7 @@ export default function SMSHistoryPage() {
           <SmsRetryDesk
             ref={retryDeskRef}
             onMessagePatched={applyMessagePatches}
+            onDeliveryStats={applyDeliveryStats}
             failedCount={deliveryStats.failed.count}
             pendingCount={deliveryStats.pending.count}
           />

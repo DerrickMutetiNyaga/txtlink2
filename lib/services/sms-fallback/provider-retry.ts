@@ -17,6 +17,7 @@ import {
 import { shouldSkipProviderRetry, minutesAgo } from './helpers'
 import { mapPool } from './concurrency'
 import { resolveSmsMessageBody } from '@/lib/services/sms/message-body'
+import { chargeResendCredits } from '@/lib/services/credits/charge-resend'
 import {
   normalizeSmsStatus,
   isFailedState,
@@ -411,6 +412,19 @@ export async function retryProviderForMessage(
     : (sms as ISmsMessage & { _id: unknown })
 
   if (!fresh) return { success: false, error: 'Message not found' }
+
+  const charged = await chargeResendCredits(userId, fresh)
+  if (!charged.ok) {
+    await SmsMessage.findByIdAndUpdate(fresh._id, {
+      status: 'failed',
+      errorCode: 'INSUFFICIENT_CREDITS',
+      errorMessage: charged.error,
+      failedAt: new Date(),
+      finalizedAt: new Date(),
+      nextCheckAt: null,
+    })
+    return { success: false, error: charged.error }
+  }
 
   if (options?.bulk || options?.forceManual) {
     ;(fresh as { __bulkRetry?: boolean }).__bulkRetry = true

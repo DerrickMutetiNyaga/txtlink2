@@ -31,6 +31,7 @@ interface AccountInfo {
   phone: string
   credits: number
   isActive: boolean
+  routeAllSmsViaPhoneGateway?: boolean
   delivery: DeliveryStats
   deliveryHealth: 'none' | 'good' | 'watch' | 'problem'
 }
@@ -45,7 +46,14 @@ interface DeliveryRow {
   displayStatus: string
   status: string
   failureReason?: string
+  why?: string | null
   providerStatus: string | null
+}
+
+interface SendingDiagnosis {
+  blockers: Array<{ code: string; message: string }>
+  failureReasons: Array<{ reason: string; count: number }>
+  summary: string
 }
 
 const STATUS_FILTERS = [
@@ -83,6 +91,9 @@ export default function SuperAdminAccountDeliveriesPage() {
   const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [sending, setSending] = useState<SendingDiagnosis | null>(null)
+  const [busyKey, setBusyKey] = useState<string | null>(null)
 
   const token = () => localStorage.getItem('token')
 
@@ -114,6 +125,7 @@ export default function SuperAdminAccountDeliveriesPage() {
     const data = await response.json()
     setMessages(data.messages || [])
     setStats(data.stats || null)
+    setSending(data.sending || null)
     setTotal(data.pagination?.total || 0)
     setTotalPages(data.pagination?.totalPages || 1)
   }, [accountId, page, status])
@@ -129,6 +141,31 @@ export default function SuperAdminAccountDeliveriesPage() {
       setLoading(false)
     }
   }, [loadAccount, loadDeliveries])
+
+  const resend = async (payload: { messageId?: string; channel: 'provider' | 'phone'; view?: string }, key: string) => {
+    if (!accountId) return
+    setBusyKey(key)
+    setError('')
+    setNotice('')
+    try {
+      const response = await fetch(`/api/super-admin/accounts/${accountId}/resend`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token()}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+      })
+      const data = await response.json()
+      if (!response.ok) throw new Error(data.error || 'Could not resend')
+      setNotice(data.message || 'Resend started. Credits were charged.')
+      await loadDeliveries()
+    } catch (err: any) {
+      setError(err.message || 'Could not resend')
+    } finally {
+      setBusyKey(null)
+    }
+  }
 
   useEffect(() => {
     load()
@@ -153,7 +190,9 @@ export default function SuperAdminAccountDeliveriesPage() {
               {account?.name || 'Account deliveries'}
             </h1>
             <p className="text-slate-700 mt-1">
-              {account ? `${account.email}${account.phone ? ` · ${account.phone}` : ''}` : 'Check whether this customer’s SMS is delivering.'}
+              {account
+                ? `${account.email}${account.phone ? ` · ${account.phone}` : ''} · ${account.credits.toLocaleString()} credits`
+                : 'Check whether this customer’s SMS is delivering.'}
             </p>
             {account && (
               <p className={`inline-flex mt-3 text-sm font-medium rounded-lg border px-3 py-1.5 ${health.className}`}>
@@ -176,6 +215,66 @@ export default function SuperAdminAccountDeliveriesPage() {
             {error}
           </p>
         )}
+        {notice && (
+          <p className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900">
+            {notice}
+          </p>
+        )}
+
+        <Card className="p-5 bg-white border border-slate-200 rounded-2xl shadow-sm space-y-4">
+          <div>
+            <h2 className="text-lg font-semibold text-slate-900">Why messages are not sending</h2>
+            <p className="text-sm text-slate-700 mt-1">
+              {sending?.summary || 'Loading the account send check…'}
+            </p>
+          </div>
+          {sending && sending.blockers.length > 0 && (
+            <ul className="space-y-2">
+              {sending.blockers.map((blocker) => (
+                <li key={blocker.code} className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-900">
+                  {blocker.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {sending && sending.failureReasons.length > 0 && (
+            <div>
+              <p className="text-sm font-medium text-slate-800 mb-2">Recent failure reasons</p>
+              <ul className="space-y-1">
+                {sending.failureReasons.map((reason) => (
+                  <li key={reason.reason} className="flex justify-between gap-4 text-sm text-slate-700">
+                    <span>{reason.reason}</span>
+                    <span className="font-semibold text-slate-900">{reason.count}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            <button
+              disabled={!!busyKey}
+              onClick={() => resend({ channel: 'provider', view: 'failed' }, 'failed-provider')}
+              className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-sm font-medium disabled:opacity-50"
+            >
+              {busyKey === 'failed-provider' ? 'Resending…' : 'Resend failed via Sender ID'}
+            </button>
+            <button
+              disabled={!!busyKey}
+              onClick={() => resend({ channel: 'phone', view: 'failed' }, 'failed-phone')}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm font-medium disabled:opacity-50"
+            >
+              {busyKey === 'failed-phone' ? 'Resending…' : 'Resend failed via phone'}
+            </button>
+            <button
+              disabled={!!busyKey}
+              onClick={() => resend({ channel: 'provider', view: 'pending' }, 'pending-provider')}
+              className="px-3 py-2 rounded-lg border border-slate-300 bg-white text-slate-900 text-sm font-medium disabled:opacity-50"
+            >
+              {busyKey === 'pending-provider' ? 'Resending…' : 'Resend pending via Sender ID'}
+            </button>
+          </div>
+          <p className="text-xs text-slate-500">Each resend charges this account’s credits again. A failed resend is not refunded.</p>
+        </Card>
 
         <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
           <StatBox label="Total" value={counts?.total ?? 0} icon={MessageSquare} />
@@ -226,7 +325,9 @@ export default function SuperAdminAccountDeliveriesPage() {
                     <th className="text-left py-3 px-4 text-xs font-semibold text-slate-700 uppercase">Recipient</th>
                     <th className="text-left py-3 px-4 text-xs font-semibold text-slate-700 uppercase">Sender</th>
                     <th className="text-left py-3 px-4 text-xs font-semibold text-slate-700 uppercase">Message</th>
+                    <th className="text-left py-3 px-4 text-xs font-semibold text-slate-700 uppercase">Why</th>
                     <th className="text-left py-3 px-4 text-xs font-semibold text-slate-700 uppercase">Status</th>
+                    <th className="text-left py-3 px-4 text-xs font-semibold text-slate-700 uppercase">Resend</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200">
@@ -239,9 +340,9 @@ export default function SuperAdminAccountDeliveriesPage() {
                       <td className="py-3 px-4 text-sm text-slate-800">{row.senderId}</td>
                       <td className="py-3 px-4 text-sm text-slate-700 max-w-sm">
                         <p className="line-clamp-2">{row.message}</p>
-                        {row.failureReason && (
-                          <p className="text-sm text-red-700 mt-1">{row.failureReason}</p>
-                        )}
+                      </td>
+                      <td className="py-3 px-4 text-sm text-slate-800 max-w-xs">
+                        {row.why || row.failureReason || '—'}
                       </td>
                       <td className="py-3 px-4">
                         <span className={`inline-flex px-2.5 py-1 rounded-full text-xs font-medium border ${statusClass(row.displayStatus)}`}>
@@ -249,6 +350,28 @@ export default function SuperAdminAccountDeliveriesPage() {
                         </span>
                         {row.providerStatus && (
                           <p className="text-xs text-slate-500 mt-1">{row.providerStatus}</p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        {row.status === 'delivered' ? (
+                          <span className="text-xs text-slate-500">Delivered</span>
+                        ) : (
+                          <div className="flex flex-col gap-1">
+                            <button
+                              disabled={!!busyKey}
+                              onClick={() => resend({ messageId: row.id, channel: 'provider' }, `row-${row.id}-provider`)}
+                              className="text-left text-xs font-medium text-emerald-700 hover:text-emerald-900 disabled:opacity-50"
+                            >
+                              {busyKey === `row-${row.id}-provider` ? 'Sending…' : 'Sender ID'}
+                            </button>
+                            <button
+                              disabled={!!busyKey}
+                              onClick={() => resend({ messageId: row.id, channel: 'phone' }, `row-${row.id}-phone`)}
+                              className="text-left text-xs font-medium text-slate-700 hover:text-slate-900 disabled:opacity-50"
+                            >
+                              {busyKey === `row-${row.id}-phone` ? 'Queuing…' : 'Phone'}
+                            </button>
+                          </div>
                         )}
                       </td>
                     </tr>

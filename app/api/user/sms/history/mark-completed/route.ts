@@ -12,10 +12,11 @@ import { SmsFallbackJob, SmsMessage } from '@/lib/db/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import mongoose from 'mongoose'
 import {
-  buildActionableSmsFilter,
+  buildMarkCompletedFilter,
   MANUAL_COMPLETED_CAUSE,
   normalizeActionableView,
 } from '@/lib/services/sms-history/actionable'
+import { loadUserDeliverySnapshot } from '@/lib/services/sms-history/delivery-stats'
 
 export async function POST(request: NextRequest) {
   try {
@@ -27,7 +28,7 @@ export async function POST(request: NextRequest) {
     const view = normalizeActionableView(body?.view)
     const clearQueue =
       typeof body?.clearQueue === 'boolean' ? body.clearQueue : view === 'all'
-    const filter = buildActionableSmsFilter(userId, view)
+    const filter = buildMarkCompletedFilter(userId, view)
 
     const messages = await SmsMessage.find(filter).select('_id fallbackJobId').lean()
     const ids = messages.map((msg) => msg._id)
@@ -78,6 +79,8 @@ export async function POST(request: NextRequest) {
       deletedJobs = relatedResult.deletedCount || 0
     }
 
+    const snapshot = await loadUserDeliverySnapshot(userId)
+
     if (markedCount === 0 && deletedJobs === 0) {
       return NextResponse.json({
         success: true,
@@ -85,6 +88,8 @@ export async function POST(request: NextRequest) {
         markedCount: 0,
         deletedJobs: 0,
         ids: [],
+        stats: snapshot.stats,
+        failureInsights: snapshot.failureInsights,
       })
     }
 
@@ -106,6 +111,8 @@ export async function POST(request: NextRequest) {
       clearQueue,
       view,
       ids: idStrings,
+      stats: snapshot.stats,
+      failureInsights: snapshot.failureInsights,
     })
   } catch (error: any) {
     if (error.message === 'Unauthorized') {

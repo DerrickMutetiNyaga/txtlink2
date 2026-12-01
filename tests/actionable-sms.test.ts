@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import mongoose from 'mongoose'
-import { buildActionableSmsFilter } from '@/lib/services/sms-history/actionable'
+import { buildActionableSmsFilter, buildMarkCompletedFilter } from '@/lib/services/sms-history/actionable'
+import { bucketStatusCounts } from '@/lib/services/sms-history/delivery-stats'
 import { getDisplayStatus } from '@/lib/services/sms-history/format'
 import type { ISmsMessage } from '@/lib/db/models'
 
@@ -30,6 +31,48 @@ describe('pending & failed desk filter', () => {
       deliveryCause: { $ne: string }
     }
     expect(all.deliveryCause.$ne).toBe('manually_completed_by_user')
+  })
+})
+
+describe('mark completed filter', () => {
+  const userId = new mongoose.Types.ObjectId()
+
+  it('marks failed and pending statuses and leaves delivered messages alone', () => {
+    const all = buildMarkCompletedFilter(userId, 'all') as {
+      status: { $in: string[] }
+    }
+    expect(all.status.$in).toEqual(
+      expect.arrayContaining(['queued', 'sent', 'failed', 'expired'])
+    )
+    expect(all.status.$in).not.toContain('delivered')
+  })
+
+  it('marks only the selected bucket', () => {
+    const pending = buildMarkCompletedFilter(userId, 'pending') as {
+      status: { $in: string[] }
+    }
+    const failed = buildMarkCompletedFilter(userId, 'failed') as {
+      status: { $in: string[] }
+    }
+    expect(pending.status.$in).toContain('sent')
+    expect(pending.status.$in).not.toContain('failed')
+    expect(failed.status.$in).toContain('failed')
+    expect(failed.status.$in).not.toContain('sent')
+  })
+})
+
+describe('delivery card counts', () => {
+  it('moves only failed and pending buckets into the card totals', () => {
+    const stats = bucketStatusCounts(
+      { delivered: 99949, failed: 4, sent: 40, queued: 9 },
+      100002
+    )
+    expect(stats.delivered.count).toBe(99949)
+    expect(stats.failed.count).toBe(4)
+    expect(stats.pending.count).toBe(49)
+    expect(stats.delivered.percentage).toBe(100)
+    expect(stats.failed.percentage).toBe(0)
+    expect(stats.pending.percentage).toBe(0)
   })
 })
 

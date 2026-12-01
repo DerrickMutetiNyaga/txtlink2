@@ -11,6 +11,7 @@ import { SmsMessage, type ISmsMessage } from '@/lib/db/models'
 import { isPhoneDeliveredFallbackStatus } from '@/lib/services/sms-fallback/phone-status'
 import { createOrUpdatePhoneFallbackJob } from '@/lib/services/sms-fallback/create-fallback-job'
 import { retryProviderForMessage } from '@/lib/services/sms-fallback/provider-retry'
+import { chargeResendCredits } from '@/lib/services/credits/charge-resend'
 import {
   buildActionableSmsFilter,
   normalizeActionableView,
@@ -43,6 +44,19 @@ async function retryViaPhone(
 ): Promise<{ ok: boolean; error?: string }> {
   if (sms.status === 'delivered' || isPhoneDeliveredFallbackStatus(sms.fallbackStatus)) {
     return { ok: false, error: 'Message already delivered' }
+  }
+
+  const charged = await chargeResendCredits(sms.userId, sms)
+  if (!charged.ok) {
+    await SmsMessage.findByIdAndUpdate(sms._id, {
+      status: 'failed',
+      errorCode: 'INSUFFICIENT_CREDITS',
+      errorMessage: charged.error,
+      failedAt: new Date(),
+      finalizedAt: new Date(),
+      nextCheckAt: null,
+    })
+    return { ok: false, error: charged.error }
   }
 
   const result = await createOrUpdatePhoneFallbackJob(sms, { resetExisting: true })
@@ -241,6 +255,6 @@ export async function bulkRetryActionableSms(params: {
     failed: 0,
     started: true,
     errors: [],
-    message: `Started retrying ${ids.length} SMS via ${channelLabel}. They will send in the background — refresh history in a minute.`,
+    message: `Started retrying ${ids.length} SMS via ${channelLabel}. Each one is charged. They will send in the background — refresh history in a minute.`,
   }
 }

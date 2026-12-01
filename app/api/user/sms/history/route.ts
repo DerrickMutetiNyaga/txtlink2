@@ -1,11 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server'
 import connectDB from '@/lib/db/connect'
-import { SmsMessage, SMS_PENDING_STATUSES } from '@/lib/db/models'
+import { SmsMessage } from '@/lib/db/models'
 import { requireAuth } from '@/lib/auth/middleware'
 import mongoose from 'mongoose'
 import { parseSmsHistoryQuery } from '@/lib/services/sms-history/query'
 import { formatSmsHistoryRow } from '@/lib/services/sms-history/format'
-import { FAILED_LIKE_STATUSES } from '@/lib/services/sms-history/constants'
+import { loadUserDeliverySnapshot } from '@/lib/services/sms-history/delivery-stats'
 
 function readQueryParams(request: NextRequest, userId: mongoose.Types.ObjectId) {
   const { searchParams } = new URL(request.url)
@@ -34,51 +34,16 @@ export async function GET(request: NextRequest) {
     // /api/user/sms/history/sync-pending so the UI can patch individual rows.
     const { filter, page, limit, skip } = parseSmsHistoryQuery(params)
 
-    const [messages, total, senderIds, statsAgg, failureReasons, totalMessages] = await Promise.all([
+    const [messages, total, senderIds, snapshot] = await Promise.all([
       SmsMessage.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       SmsMessage.countDocuments(filter),
       SmsMessage.distinct('senderName', { userId }),
-      SmsMessage.aggregate([
-        { $match: { userId } },
-        { $group: { _id: '$status', count: { $sum: 1 } } },
-      ]),
-      SmsMessage.aggregate([
-        { $match: { userId, status: { $in: [...FAILED_LIKE_STATUSES] } } },
-        {
-          $group: {
-            _id: { $ifNull: ['$deliveryCause', '$errorMessage'] },
-            count: { $sum: 1 },
-          },
-        },
-        { $sort: { count: -1 } },
-        { $limit: 5 },
-      ]),
-      SmsMessage.countDocuments({ userId }),
+      loadUserDeliverySnapshot(userId),
     ])
-
-    const statusCounts: Record<string, number> = {}
-    for (const stat of statsAgg) {
-      statusCounts[stat._id] = stat.count
-    }
-
-    const deliveredCount = statusCounts.delivered || 0
-    const failedCount = FAILED_LIKE_STATUSES.reduce((sum, s) => sum + (statusCounts[s] || 0), 0)
-    const pendingCount = SMS_PENDING_STATUSES.reduce((sum, s) => sum + (statusCounts[s] || 0), 0)
 
     const totalPages = Math.max(Math.ceil(total / limit), 1)
     const data = messages.map((msg) => formatSmsHistoryRow(msg as Parameters<typeof formatSmsHistoryRow>[0]))
-
-    const failureInsights = failureReasons.map((reason) => {
-      const base = reason._id || 'Unknown error'
-      return {
-        reason:
-          base === 'Unknown error'
-            ? 'Unknown error from SMS gateway (check number format, sender ID, or gateway credentials)'
-            : base,
-        count: reason.count,
-        percentage: totalMessages > 0 ? Math.round((reason.count / totalMessages) * 100) : 0,
-      }
-    })
+    const { stats, failureInsights } = snapshot
 
     return NextResponse.json({
       success: true,
@@ -96,20 +61,7 @@ export async function GET(request: NextRequest) {
         availableSenderIds: senderIds.filter(Boolean).sort(),
         availableCampaigns: ['Send SMS', 'Bulk SMS', 'API', 'System', 'Test'],
       },
-      stats: {
-        delivered: {
-          count: deliveredCount,
-          percentage: totalMessages > 0 ? Math.round((deliveredCount / totalMessages) * 100) : 0,
-        },
-        failed: {
-          count: failedCount,
-          percentage: totalMessages > 0 ? Math.round((failedCount / totalMessages) * 100) : 0,
-        },
-        pending: {
-          count: pendingCount,
-          percentage: totalMessages > 0 ? Math.round((pendingCount / totalMessages) * 100) : 0,
-        },
-      },
+      stats,
       failureInsights,
     })
   } catch (error: any) {

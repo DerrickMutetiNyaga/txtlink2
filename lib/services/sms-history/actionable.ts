@@ -25,6 +25,27 @@ export function normalizeActionableView(value: unknown): ActionableView {
   return 'all'
 }
 
+/**
+ * Messages the Delivered / Failed / Pending cards still count.
+ * Mark All Completed updates these statuses only. Delivered messages,
+ * and anything outside the selected bucket, are left alone.
+ */
+export function buildMarkCompletedFilter(
+  userId: mongoose.Types.ObjectId,
+  view: ActionableView = 'all'
+): Record<string, unknown> {
+  if (view === 'pending') {
+    return { userId, status: { $in: [...SMS_PENDING_STATUSES] } }
+  }
+  if (view === 'failed') {
+    return { userId, status: { $in: [...FAILED_LIKE_STATUSES] } }
+  }
+  return {
+    userId,
+    status: { $in: [...SMS_PENDING_STATUSES, ...FAILED_LIKE_STATUSES] },
+  }
+}
+
 export const MANUAL_COMPLETED_CAUSE = 'manually_completed_by_user'
 
 export function isManuallyCompleted(doc: { deliveryCause?: string | null }): boolean {

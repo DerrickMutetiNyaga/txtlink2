@@ -20,7 +20,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       return NextResponse.json({ error: result.error }, { status: 400 })
     }
 
-    return NextResponse.json({ success: true, message: 'Retrying via Sender ID (provider)' })
+    return NextResponse.json({ success: true, message: 'Retrying via Sender ID (provider). Credits were charged.' })
   } catch (error: any) {
     if (error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })

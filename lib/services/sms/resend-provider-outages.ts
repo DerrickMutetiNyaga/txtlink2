@@ -5,7 +5,7 @@
  * Safe under concurrent workers via atomic claim on providerOutageResendAt.
  */
 import connectDB from '@/lib/db/connect'
-import { SmsMessage, User, type ISmsMessage } from '@/lib/db/models'
+import { SmsMessage, type ISmsMessage } from '@/lib/db/models'
 import { resolveHostPinnacleCredentials } from '@/lib/services/hostpinnacle/credentials'
 import { hostPinnacleClient, isTransientProviderFailure } from '@/lib/services/hostpinnacle/client'
 import {
@@ -16,7 +16,7 @@ import { postSendStatusFields } from '@/lib/services/sms-status/auto-delivered'
 import { resolveSmsMessageBody } from '@/lib/services/sms/message-body'
 import { normalizeKenyanPhone } from '@/lib/utils/phone'
 import { maskPhone } from '@/lib/utils/log-sanitize'
-import { queueLowBalanceAlertSync } from '@/lib/services/sms/low-balance-alert'
+import { chargeResendCredits } from '@/lib/services/credits/charge-resend'
 
 export const PROVIDER_OUTAGE_ERROR_REGEX =
   /503\s*Service Unavailable|No server is available to handle this request|HostPinnacle temporarily unavailable \(HTTP 50[234]\)|Invalid response:[\s\S]*<(?:html|body|h1)/i
@@ -28,12 +28,6 @@ export type ProviderOutageResendResult = {
   skippedNoCredits: number
   skippedNoBody: number
   skippedNoCreds: number
-}
-
-function requiredCredits(sms: Pick<ISmsMessage, 'segments' | 'toNumbers'>): number {
-  const recipients = Array.isArray(sms.toNumbers) && sms.toNumbers.length > 0 ? sms.toNumbers.length : 1
-  const segments = sms.segments > 0 ? sms.segments : 1
-  return segments * recipients
 }
 
 async function claimNextOutageFailure(): Promise<(ISmsMessage & { _id: unknown }) | null> {
@@ -65,25 +59,15 @@ async function claimNextOutageFailure(): Promise<(ISmsMessage & { _id: unknown }
   return doc as (ISmsMessage & { _id: unknown }) | null
 }
 
-async function reDeductIfRefunded(
+async function chargeOutageResend(
   sms: ISmsMessage & { _id: unknown }
 ): Promise<{ ok: boolean; reason?: string }> {
-  if (!sms.refunded) {
-    return { ok: true }
-  }
-
-  const credits = requiredCredits(sms)
-  const updated = await User.findOneAndUpdate(
-    { _id: sms.userId, creditsBalance: { $gte: credits } },
-    { $inc: { creditsBalance: -credits } },
-    { new: true }
-  )
-
-  if (!updated) {
+  const charged = await chargeResendCredits(sms.userId, sms)
+  if (!charged.ok) {
     await SmsMessage.findByIdAndUpdate(sms._id, {
       status: 'failed',
       errorCode: 'INSUFFICIENT_CREDITS',
-      errorMessage: 'Auto-resend skipped: insufficient credits after provider outage',
+      errorMessage: charged.error,
       failedAt: new Date(),
       finalizedAt: new Date(),
       nextCheckAt: null,
@@ -95,9 +79,6 @@ async function reDeductIfRefunded(
     refunded: false,
     creditDeducted: true,
   })
-
-  queueLowBalanceAlertSync(sms.userId, updated.creditsBalance || 0)
-
   return { ok: true }
 }
 
@@ -142,7 +123,7 @@ async function resendOne(sms: ISmsMessage & { _id: unknown }): Promise<'resent' 
     return 'skipped_creds'
   }
 
-  const credit = await reDeductIfRefunded(sms)
+  const credit = await chargeOutageResend(sms)
   if (!credit.ok) {
     return 'failed'
   }

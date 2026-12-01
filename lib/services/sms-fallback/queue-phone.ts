@@ -28,6 +28,7 @@ import {
   normalizeSmsStatus,
 } from './status-normalize'
 import { createOrUpdatePhoneFallbackJob } from './create-fallback-job'
+import { chargeResendCredits } from '@/lib/services/credits/charge-resend'
 import { syncSmsMessageById } from '@/lib/services/sms-status/sync-user-pending'
 import { mapPool } from './concurrency'
 import {
@@ -87,6 +88,18 @@ async function checkRetryDeliveryStatus(
 }
 
 async function queuePhoneFallback(sms: ISmsMessage & { _id: unknown }): Promise<boolean> {
+  const charged = await chargeResendCredits(sms.userId, sms)
+  if (!charged.ok) {
+    await SmsMessage.findByIdAndUpdate(sms._id, {
+      status: 'failed',
+      errorCode: 'INSUFFICIENT_CREDITS',
+      errorMessage: charged.error,
+      failedAt: new Date(),
+      finalizedAt: new Date(),
+      nextCheckAt: null,
+    })
+    return false
+  }
   const result = await createOrUpdatePhoneFallbackJob(sms)
   return result.ok
 }

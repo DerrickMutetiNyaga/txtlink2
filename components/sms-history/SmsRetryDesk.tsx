@@ -164,7 +164,22 @@ function recount(list: ActionableSms[]) {
 
 type Props = {
   /** Patch a single history row — never reload the whole table */
-  onMessagePatched?: (updates: Array<Partial<ActionableSms> & { id: string }>) => void
+  onMessagePatched?: (
+    updates: Array<Partial<ActionableSms> & { id: string }>,
+    options?: { adjustStats?: boolean }
+  ) => void
+  /**
+   * Replace the Delivered / Failed / Pending cards with the counts left
+   * after Mark All Completed. Only the messages that were marked move.
+   */
+  onDeliveryStats?: (
+    stats: {
+      delivered: { count: number; percentage: number }
+      failed: { count: number; percentage: number }
+      pending: { count: number; percentage: number }
+    },
+    failureInsights?: Array<{ reason: string; count: number; percentage: number }>
+  ) => void
   /** KPI totals from history page (used only before the desk's first load) */
   failedCount?: number
   pendingCount?: number
@@ -178,7 +193,7 @@ export type SmsRetryDeskHandle = {
 }
 
 export const SmsRetryDesk = forwardRef<SmsRetryDeskHandle, Props>(function SmsRetryDesk(
-  { onMessagePatched, failedCount = 0, pendingCount = 0 },
+  { onMessagePatched, onDeliveryStats, failedCount = 0, pendingCount = 0 },
   ref
 ) {
   const { toast } = useToast()
@@ -507,7 +522,13 @@ export const SmsRetryDesk = forwardRef<SmsRetryDeskHandle, Props>(function SmsRe
         displayStatus: 'Completed',
         fallbackStatus: 'cancelled',
       }))
-      applyLocalPatches(patches)
+      onMessagePatched?.(patches, { adjustStats: !data.stats })
+      if (data.stats) {
+        onDeliveryStats?.(data.stats, data.failureInsights || [])
+      }
+
+      setItems([])
+      setCounts({ pending: 0, failed: 0, total: 0 })
 
       toast({
         title: 'Marked as completed',

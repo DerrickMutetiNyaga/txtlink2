@@ -11,6 +11,8 @@ import { requireOwner } from '@/lib/auth/middleware'
 import { parseSmsHistoryQuery } from '@/lib/services/sms-history/query'
 import { formatSmsHistoryRow } from '@/lib/services/sms-history/format'
 import { getUserDeliveryStats, deliveryHealth } from '@/lib/services/sms-history/admin-delivery-stats'
+import { diagnoseAccountSending } from '@/lib/services/sms-history/account-sending-diagnosis'
+import { explainMessageHoldup } from '@/lib/services/sms-history/why-not-sending'
 
 export async function GET(
   request: NextRequest,
@@ -41,10 +43,11 @@ export async function GET(
       search: searchParams.get('search') || '',
     })
 
-    const [messages, total, stats] = await Promise.all([
+    const [messages, total, stats, sending] = await Promise.all([
       SmsMessage.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
       SmsMessage.countDocuments(filter),
       getUserDeliveryStats(objectId),
+      diagnoseAccountSending(objectId),
     ])
 
     const totalPages = Math.max(Math.ceil(total / limit), 1)
@@ -53,9 +56,14 @@ export async function GET(
       success: true,
       stats,
       health: deliveryHealth(stats),
-      messages: messages.map((msg) =>
-        formatSmsHistoryRow(msg as Parameters<typeof formatSmsHistoryRow>[0])
-      ),
+      sending,
+      messages: messages.map((msg) => {
+        const row = formatSmsHistoryRow(msg as Parameters<typeof formatSmsHistoryRow>[0])
+        return {
+          ...row,
+          why: explainMessageHoldup(msg as Parameters<typeof explainMessageHoldup>[0]),
+        }
+      }),
       pagination: {
         page,
         limit,

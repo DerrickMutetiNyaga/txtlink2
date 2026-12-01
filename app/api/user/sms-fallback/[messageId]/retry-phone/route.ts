@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import connectDB from '@/lib/db/connect'
 import { SmsMessage, SmsFallbackJob } from '@/lib/db/models'
 import { requireAuth } from '@/lib/auth/middleware'
+import { chargeResendCredits } from '@/lib/services/credits/charge-resend'
 import mongoose from 'mongoose'
 
 type RouteContext = { params: Promise<{ messageId: string }> }
@@ -46,6 +47,11 @@ export async function POST(request: NextRequest, context: RouteContext) {
       )
     }
 
+    const charged = await chargeResendCredits(userId, sms)
+    if (!charged.ok) {
+      return NextResponse.json({ error: charged.error }, { status: 402 })
+    }
+
     job.status = 'pending'
     job.phoneStatus = 'pending'
     job.attempts = 0
@@ -73,7 +79,7 @@ export async function POST(request: NextRequest, context: RouteContext) {
       nextCheckAt: null,
     })
 
-    return NextResponse.json({ success: true, message: 'Re-queued for phone gateway — will resend when the app is online' })
+    return NextResponse.json({ success: true, message: 'Re-queued for phone gateway. Credits were charged. It will resend when the app is online.' })
   } catch (error: any) {
     if (error.message === 'Unauthorized') {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
