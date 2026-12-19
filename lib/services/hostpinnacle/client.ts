@@ -7,6 +7,7 @@
 import { SystemSettings } from '@/lib/db/models'
 import connectDB from '@/lib/db/connect'
 import { loadMasterHostPinnacleCredentials } from './credentials'
+import { prepareSmsForSend } from './sms-encoding'
 
 // Cache for settings to avoid repeated DB calls
 let settingsCache: {
@@ -484,13 +485,16 @@ export async function sendSms(params: {
   retries?: number // Extra attempts after the first (default: 3 for outage resilience)
 }): Promise<HostPinnacleResponse> {
   const mobileStr = Array.isArray(params.mobile) ? params.mobile.join(',') : params.mobile
+  // Always match msgType to the body. A fixed "text" type is rejected when the
+  // message contains characters HostPinnacle treats as unicode.
+  const prepared = prepareSmsForSend(params.msg)
 
   const body: Record<string, string> = {
     sendMethod: 'quick',
     mobile: mobileStr,
-    msg: params.msg,
+    msg: prepared.msg,
     senderid: params.senderid,
-    msgType: params.msgType || 'text',
+    msgType: prepared.msgType,
     output: 'json',
   }
 

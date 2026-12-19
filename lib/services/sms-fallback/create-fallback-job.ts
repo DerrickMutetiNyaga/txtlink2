@@ -10,6 +10,7 @@ import {
   validateFallbackMessageBody,
   buildMetadataFromSms,
 } from '@/lib/services/sms/message-body'
+import { prepareSmsForSend } from '@/lib/services/hostpinnacle/sms-encoding'
 
 export interface CreateFallbackJobResult {
   ok: boolean
@@ -101,7 +102,7 @@ export async function createOrUpdatePhoneFallbackJob(
     canonicalStatus: 'QUEUED_FOR_PHONE' as const,
     recipientPhone: phone,
     normalizedPhone: normalized,
-    message: resolved.body,
+    message: prepareSmsForSend(resolved.body).msg,
     originalStatus: sms.status,
     originalProviderMessageId: sms.hpTransactionId,
     originalSentAt: sms.sentAt,

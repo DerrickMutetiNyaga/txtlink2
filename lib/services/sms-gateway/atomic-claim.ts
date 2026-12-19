@@ -9,6 +9,7 @@ import {
   ATOMIC_CLAIM_INDEX_HINT,
   CLAIMED_JOB_PROJECTION,
 } from '@/lib/services/sms-gateway/pending-query'
+import { prepareSmsForSend } from '@/lib/services/hostpinnacle/sms-encoding'
 
 export function generateClaimToken(): string {
   return `clm_${crypto.randomBytes(24).toString('hex')}`
@@ -192,7 +193,7 @@ export function formatClaimedJobForAndroid(job: ISmsFallbackJob) {
     // Legacy fields (do not remove)
     id: String(job._id),
     recipientPhone: job.normalizedPhone || job.recipientPhone,
-    message: job.message,
+    message: prepareSmsForSend(job.message || '').msg,
     status: 'pending',
     isTest: Boolean(job.isTest),
     createdAt: job.createdAt,
